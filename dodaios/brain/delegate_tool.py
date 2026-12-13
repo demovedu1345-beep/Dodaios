@@ -83,6 +83,7 @@ TARGET_KINDS: Final[tuple[str, ...]] = (
     "mission",
     "routine",
     "skill",
+    "web_ai",
 )
 #: Kinds that need nothing after the colon, and the words that mean them.
 _BARE_KINDS: Final[Mapping[str, str]] = {
@@ -114,6 +115,7 @@ _IMPLEMENTATION: Final[Mapping[str, tuple[str, ...]]] = {
     "mission": ("spawn_worker", "spawn-worker"),
     "routine": ("society-create-routine", "society_create_routine"),
     "skill": ("run_skill", "run-skill"),
+    "web_ai": ("workspace-orchestrate", "workspace_orchestrate"),
 }
 #: The jobs-ledger kind a hand-off gets when its implementation wrote no row.
 _LEDGER_KIND: Final[Mapping[str, str]] = {
@@ -141,6 +143,10 @@ def parse_target(raw: Any) -> tuple[str, str] | str:
     head, sep, tail = text.partition(":")
     kind = head.strip().lower().replace(" ", "_")
     ref = tail.strip()
+    if kind == "web_ai":
+        if ref in {"chatgpt_web", "gemini_web"}:
+            return kind, ref
+        return "A web_ai target needs a supported supervised website provider ID."
     if kind.replace("-", "_") == "coding_agent":
         # What follows the colon, if anything, names the coding CLI.
         return "coding_agent", ref
@@ -236,6 +242,10 @@ class DelegateTool:
     risk_tier: str = "monitor"
     is_action_tool: bool = True
     description: str = (
+        "Use target 'web_ai:<provider_id>' to prepare a supervised website handoff locally. "
+        "Provider IDs: chatgpt_web, gemini_web. options.workspace_id addresses the open "
+        "Workspace; options.approved_files selects exact source paths and requires user "
+        "approval. No website message is submitted; review and submit in Workspace Web AI. "
         "THE way to hand work to someone else: pick the target, give the task, get a job_id "
         "(the handle for job_status, await_jobs, verify_delegate). target: 'agent:<name>' "
         "(a named team agent; bare 'agent' lets the lead pick), 'coding_agent' (a NEW "
@@ -265,7 +275,7 @@ class DelegateTool:
                 "type": "string",
                 "description": (
                     "agent:<id or name> | coding_agent | pane:<stable id or call-sign> | "
-                    "team_thread | mission | routine | skill:<slug>"
+                    "team_thread | mission | routine | skill:<slug> | web_ai:<provider_id>"
                 ),
             },
             "task": {
@@ -324,6 +334,10 @@ class DelegateTool:
         parsed = parse_target((args or {}).get("target"))
         if isinstance(parsed, tuple) and parsed[0] == "team_thread":
             return "ask"  # several model seats on one task
+        options = args.get("options") or {}
+        if isinstance(parsed, tuple) and parsed[0] == "web_ai" and isinstance(options, dict):
+            if options.get("approved_files"):
+                return "ask"
         return self.risk_tier
 
     def describe_args(self, args: dict[str, Any]) -> dict[str, str]:
@@ -347,6 +361,8 @@ class DelegateTool:
                 target, "failed", None, False, error=f"The {kind} hand-off is not available here."
             )
         options = args.get("options") if isinstance(args.get("options"), dict) else {}
+        if kind == "web_ai":
+            return await self._web_handoff(ref, tool, args, ctx)
         if options.get("prepare") and kind in _BRIEFED_KINDS:
             # Look first, then brief: the facts for this request, nothing sent.
             return await self._prepare(kind, ref, tool, args, ctx)
@@ -373,6 +389,28 @@ class DelegateTool:
                 success=result.success, output=output, artifacts=result.artifacts
             )
         return result
+
+    async def _web_handoff(
+        self, provider: str, tool: Any, args: dict[str, Any], ctx: ExecutionContext,
+    ) -> ToolResult:
+        options = args.get("options") or {}
+        under = {
+            "action": "web_prepare",
+            "web_provider": provider,
+            "prompt": _brief(str(args["task"]), str(args.get("context") or ""), ""),
+            "expected_output": str(args.get("completion_criteria") or ""),
+            **{key: options[key] for key in ("workspace_id", "approved_files") if key in options},
+        }
+        result = await _run(tool, under, ctx)
+        data = result.output if isinstance(result.output, dict) else {}
+        return _answer(
+            f"web_ai:{provider}", str(data.get("status") or "failed"), None,
+            result.success,
+            error=result.error or (
+                str(data.get("reason") or "") if not result.success else ""
+            ),
+            detail=data,
+        )
 
     def _validate(self, args: dict[str, Any]) -> tuple[str, str, str, float] | ToolResult:
         parsed = parse_target(args.get("target"))

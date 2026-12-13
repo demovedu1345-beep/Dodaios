@@ -101,6 +101,10 @@ class _Surface:
         return manager
 
 
+# Public adapter for other narrowly scoped MCP transports sharing this lifecycle.
+McpSurface = _Surface
+
+
 def _build_tools_server() -> Any:
     from dodaios.mcp.dodaios_tools_server import build_server
 

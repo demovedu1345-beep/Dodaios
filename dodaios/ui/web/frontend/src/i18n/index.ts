@@ -128,6 +128,7 @@ export function loadUiLocale(lang: UiLanguage): Promise<void> {
  * that cares waits for `ready` before it paints.
  */
 export type LocaleChunk =
+  | "web_ai"
   | "chat_tools"
   | "marketplace"
   | "local_models"
@@ -190,6 +191,13 @@ function voiceLocale(lang: UiLanguage): () => Promise<unknown> {
 }
 
 const CHUNK_LOADERS: Record<LocaleChunk, Record<UiLanguage, () => Promise<unknown>>> = {
+  web_ai: {
+    en: () => import("./locales/web_ai/en.json"),
+    de: () => import("./locales/web_ai/de.json"),
+    es: () => import("./locales/web_ai/es.json"),
+    pt: () => import("./locales/web_ai/pt.json"),
+    zh: () => import("./locales/web_ai/zh.json"),
+  },
   chat_tools: {
     en: () => import("./locales/chat_tools/en.json"),
     de: () => import("./locales/chat_tools/de.json"),

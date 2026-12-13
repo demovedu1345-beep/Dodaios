@@ -55,6 +55,21 @@ def _mount_settings_routers(app: FastAPI) -> None:
     app.include_router(chrome_profile_router)
 
 
+def _include_web_ai_routes(app: FastAPI) -> None:
+    """Mount the lazy bridge using the existing application's security boundary."""
+    from dodaios.web_ai.mcp import build_mcp_app, default_grants
+
+    from ..mcp_server_routes import McpSurface
+    from ..web_ai_routes import bridge_store
+    from ..web_ai_routes import router as web_ai_router
+
+    app.include_router(web_ai_router)
+    app.mount(
+        "/api/web-ai/mcp",
+        build_mcp_app(bridge_store, default_grants, surface_factory=McpSurface),
+    )
+
+
 class AppSetupMixin(_HostBase):
     """App assembly: the route graph hand-off and the registries mounted on the app."""
 
@@ -316,6 +331,7 @@ class AppSetupMixin(_HostBase):
         # Provides agent detection, workspace launch planning, and PTY WebSocket
         # for in-app Claude Code / Codex terminals (xterm panes, not OS windows).
         app.include_router(workspace_router)
+        _include_web_ai_routes(app)
         app.include_router(workspace_clis_router)
         # Agentic IDE (/api/agentic-ide/*) — a chosen folder plus named terminals
         # running Claude Code / Codex, addressable by voice ("what is Mika

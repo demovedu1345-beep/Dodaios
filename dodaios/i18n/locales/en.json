@@ -345,6 +345,7 @@
         "open_app_launched": "Launched: {app}",
         "open_app_launched_raised": "Launched and brought to the front: {app}",
         "open_app_not_found": "Application '{app}' was not found.",
+        "open_app_chrome_profile_picker": "Chrome profile picker is open; select a profile or pass a profile name.",
         "cu_not_wired": "Screen control is switched off on this machine. Turn it on in the config with computer_use.enabled, then restart me once.",
         "cu_dispatch_ack": "On it. I'll handle that on screen and let you know when it's done.",
         "cu_awaiting_elevation": "This needs administrator rights. Please confirm the security prompt once, then I'll keep going.",
@@ -534,6 +535,15 @@
     }
   },
   "clis": {
+    "cloud": {
+      "no_output": "The cloud turn finished without a reply or a patch.",
+      "unavailable": "Dodaios could not read the last turn. Open the cloud task to check its status and account.",
+      "busy": "The previous cloud turn is still running. Wait for it to finish before sending another message.",
+      "unconfirmed": "The cloud service did not confirm delivery. Check the task in the provider portal before sending the message again.",
+      "stopped_waiting": "Dodaios stopped waiting. The task can continue in the cloud.",
+      "check_progress": "The result is still unavailable. Open the cloud task or refresh its status.",
+      "failed": "The cloud turn failed."
+    },
     "capability": {
       "refusal_hints": {
         "installed": " The {name} is installed but not connected yet — say the word and we'll set it up.",
@@ -668,7 +678,7 @@
       "local_review": "The change waits on the local branch {branch} for your review.",
       "pull_opened": "Opened pull request #{number}.",
       "pull_adopted": "The agent opened pull request #{number} itself; taken over.",
-      "pull_held": "Held the pull request as a draft with auto-merge off, so nothing merges unseen.",
+      "pull_held": "Kept auto-merge off on the open pull request, so nothing merges unseen.",
       "ci_failed": "Checks on the pull request failed ({checks}); sent back to the agent.",
       "merge_refused": "Not merged: {reason}",
       "merged": "Merged as built.",
@@ -700,6 +710,74 @@
     "note": {
       "refused": "Not merged yet. The reason is written in the journal of this run.",
       "waits_for_checks": "Approved. It merges as soon as its checks pass."
+    }
+  },
+  "proactive": {
+    "open_day_planner": {
+      "title": "Your calendar is open today",
+      "body": "You have {busy_minutes} min scheduled today with a {free_hours}h open window, plus {unread_count} unread message(s) and {open_items_count} open item(s). Want me to check your inbox for plans or build a focus schedule?"
+    },
+    "imminent_meeting_prep_gap": {
+      "title": "Prep gap before {title}",
+      "body": "{title} starts in {minutes_until} min with {unread_count} unread attendee message(s) and {open_items_count} related open item(s). Want a quick prep brief?"
+    },
+    "commitment_calendar_missing": {
+      "title": "Missing from calendar: {title}",
+      "body": "{title} is scheduled for {when} but is not on your calendar yet. Should I draft a calendar entry?"
+    },
+    "commitment_calendar_clash": {
+      "title": "Calendar clash with {title}",
+      "body": "{title} ({when}) overlaps with {clash_title} on your calendar. Want me to inspect the details or help resolve the clash?"
+    },
+    "unanswered_thread": {
+      "title": "Waiting on your reply: {sender}",
+      "body": "{sender} asked a direct question in \"{subject}\" {age_hours}h ago and has not received a reply yet. Would you like a concise draft reply?"
+    },
+    "stalled_goal": {
+      "title": "At risk before deadline: {title}",
+      "body": "{title} is due in {days_left} day(s) with no recent progress (calendar load {load_pct}%). Want to reserve focus time or break it into a first step?"
+    },
+    "schedule_clash": {
+      "title": "Double-booked: {first_title} and {second_title}",
+      "body": "{first_title} and {second_title} overlap by {overlap_minutes} min. Should I look for alternative slots or draft a reschedule note?"
+    },
+    "schedule_overload": {
+      "title": "Packed schedule on {day}",
+      "body": "You have {total_hours}h of meetings on {day} with a {contiguous_hours}h unbroken stretch. Want me to add a buffer block or check what could move?"
+    },
+    "dev_ci_blocker": {
+      "title": "Blocked workstream: {title}",
+      "body": "{title} has failing checks or conflicts blocking progress. Want me to diagnose the failure or draft a fix plan?"
+    },
+    "dev_review_waiting": {
+      "title": "Review waiting: {title}",
+      "body": "{title} has been waiting for review for {wait_hours}h. Want a quick summary of the changes and open comments?"
+    },
+    "option": {
+      "find_plans_in_emails": "Check emails for plans",
+      "build_day_plan": "Build a day plan",
+      "block_focus_time": "Block focus time",
+      "build_prep_brief": "Build a prep brief",
+      "summarize_attendee_context": "Summarize attendee context",
+      "draft_talking_points": "Draft talking points",
+      "resolve_calendar_clash": "Resolve calendar clash",
+      "draft_calendar_event": "Draft calendar event",
+      "inspect_source_email": "Inspect source message",
+      "draft_concise_reply": "Draft a concise reply",
+      "summarize_thread_questions": "Summarize open questions",
+      "remind_tomorrow_morning": "Remind tomorrow morning",
+      "reserve_focus_slot": "Reserve a focus slot",
+      "break_into_first_step": "Break into a first step",
+      "draft_blocker_nudge": "Draft a blocker nudge",
+      "find_alternative_slots": "Find alternative slots",
+      "draft_reschedule_note": "Draft a reschedule note",
+      "add_buffer_block": "Add a buffer block",
+      "diagnose_ci_failure": "Diagnose CI failure",
+      "summarize_pr_review": "Summarize PR review",
+      "draft_fix_plan": "Draft a fix plan"
+    },
+    "digest": {
+      "header": "Quiet background notes since the last brief"
     }
   }
 }

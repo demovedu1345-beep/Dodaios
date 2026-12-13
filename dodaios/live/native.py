@@ -9,7 +9,7 @@ import logging
 import time
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from dodaios.brain.identity import name_directive
@@ -29,17 +29,28 @@ from dodaios.live.coordination import (
     conversation_rules,
     spoken_language_rule,
 )
-from dodaios.live.identity import _identity, _memory, recall_memory
+from dodaios.live.hangup_control import (
+    emit_audio_stopping,
+    emit_live_hangup_teardown,
+    note_live_user_caption,
+    reject_native_tool_if_hangup_suppressed,
+)
+from dodaios.live.identity import _identity, _memory, recall_memory, skills_directive
 from dodaios.live.product import PRODUCT_BRIEF
 from dodaios.live.runtime import claim, register, unregister
 from dodaios.live.session import LiveVoiceSession
 from dodaios.live.state import LiveLedger, TranscriptFragment
 from dodaios.live.tasks import BackgroundTask, report_prompt
-from dodaios.live.tools import LiveTools, take_images
+from dodaios.live.timing import StartupTimings
+from dodaios.live.tools import VOICE_PARITY_TOOLS, LiveTools, compact_declaration, take_images
 from dodaios.realtime.audio import StreamingPcm16Resampler
 from dodaios.realtime.protocol import RealtimeSessionConfig, RealtimeUnavailableError
 
 log = logging.getLogger(__name__)
+_REAL_LIVE_LEDGER = LiveLedger
+_REAL_IDENTITY = _identity
+_REAL_MEMORY = _memory
+_REAL_WISHES = wishes_rule
 
 # How long a provider's readiness probe may take before the call is refused
 # (release SLO: an honest refusal within one second, spoken and visible).
@@ -63,7 +74,7 @@ _SESSION_TOOLS = frozenset({
 # LLM round per discovery step, so the frequent tools come first. Every tool the
 # conversation rules call by name comes before them: a small model that does
 # not see a named tool declares it missing instead of discovering it.
-_DIRECT_TOOL_LIMIT = 12
+_DIRECT_TOOL_LIMIT = 24
 # How much of a named tool's description its short declaration keeps.
 _COMPACT_DESCRIPTION_CHARS = 240
 _DIRECT_TOOL_PREFERENCE = (
@@ -71,6 +82,9 @@ _DIRECT_TOOL_PREFERENCE = (
     "find-app-action",
     "run-app-action",
     "search_web",
+    "run_shell",
+    "run-skill",
+    "create-skill",
     "open_app",
     "take_appshot",
     "screen_snapshot",
@@ -78,6 +92,11 @@ _DIRECT_TOOL_PREFERENCE = (
     "gmail",
     "youtube_music",
     "spotify",
+    "media_control",
+    "society_browser",
+    "delegate",
+    "accounts",
+    "workflows",
     "home_assistant",
     "reminders",
     "product_help",
@@ -87,9 +106,30 @@ _DIRECT_TOOL_PREFERENCE = (
 def _declared_name(declaration: dict) -> str:
     """The canonical tool name behind a declaration (catalog tools are aliased)."""
     name = str(declaration.get("name", ""))
-    if name in _SESSION_TOOLS:
+    if name in _SESSION_TOOLS or name in VOICE_PARITY_TOOLS:
         return name
     return str(declaration.get("description", "")).split(": ", 1)[0]
+
+
+def _compact_reserved_to_budget(
+    session: list[dict],
+    reserved_by_name: dict[str, dict],
+    budget_chars: int,
+) -> tuple[list[dict], dict[str, dict]]:
+    """Shrink session and reserved declarations progressively until they fit ``budget_chars``."""
+    if len(json.dumps((*session, *reserved_by_name.values()))) > budget_chars:
+        session = [_compact(d) for d in session]
+        reserved_by_name = {
+            name: {**d, "description": f"{name}: Discover full schema if needed."}
+            for name, d in reserved_by_name.items()
+        }
+    if len(json.dumps((*session, *reserved_by_name.values()))) > budget_chars:
+        session = [{**d, "description": d["name"]} for d in session]
+    if len(json.dumps((*session, *reserved_by_name.values()))) > budget_chars:
+        reserved_by_name = {
+            name: {**d, "description": name} for name, d in reserved_by_name.items()
+        }
+    return session, reserved_by_name
 
 
 def _fit_declarations(
@@ -116,17 +156,35 @@ def _fit_declarations(
         ),
         key=lambda d: rank.get(_declared_name(d), len(rank)),
     )
-    used = sum(len(json.dumps(d)) for d in session)
+    required = frozenset(NAMED_TOOLS) | VOICE_PARITY_TOOLS
+    reserved_by_name = {
+        _declared_name(d): _compact(d) for d in catalog if _declared_name(d) in required
+    }
+    # Reserve all named and parity capabilities together before non-required tools.
+    # Truncating the catalog one tool at a time lets large early declarations
+    # starve later required tools.
+    session, reserved_by_name = _compact_reserved_to_budget(
+        session, reserved_by_name, budget_chars
+    )
+    reserved_remaining = len(reserved_by_name)
+    used = sum(len(json.dumps(d)) for d in session) + sum(
+        len(json.dumps(d)) for d in reserved_by_name.values()
+    )
     direct: list[dict] = []
+    added_required: set[str] = set()
     for declaration in catalog:
-        if len(direct) >= _DIRECT_TOOL_LIMIT:
-            break
-        if _declared_name(declaration) in NAMED_TOOLS:
-            # A tool the rules call by name is always declared, in short:
-            # workspace-orchestrate alone outgrew a small model's whole budget.
-            declaration = _compact(declaration)
+        canon = _declared_name(declaration)
+        if canon in reserved_by_name:
+            if canon not in added_required:
+                direct.append(reserved_by_name[canon])
+                added_required.add(canon)
+                reserved_remaining -= 1
+            continue
+        if len(direct) + reserved_remaining >= _DIRECT_TOOL_LIMIT:
+            continue
         size = len(json.dumps(declaration))
-        if used + size > budget_chars:
+        total_count = len(session) + len(direct) + reserved_remaining + 1
+        if used + size + 2 * total_count > budget_chars:
             continue
         used += size
         direct.append(declaration)
@@ -147,40 +205,8 @@ def _compact(declaration: dict) -> dict:
     return {
         **declaration,
         "description": short,
-        "parameters": _without_prose(declaration.get("parameters", {})),
+        "parameters": compact_declaration(declaration)["parameters"],
     }
-
-
-# Annotations and value limits a short declaration leaves out. The full schema
-# still validates every call, and a refused call names the accepted arguments.
-_SCHEMA_PROSE = frozenset({
-    "description", "examples", "title", "$comment", "default",
-    "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "pattern",
-    "format",
-})
-
-
-def _without_prose(schema: Any) -> Any:
-    """A JSON schema with its prose and value limits removed, structure kept.
-
-    Only annotations go: a ``properties`` map keeps every argument, also one
-    that is itself called description or title.
-    """
-    if isinstance(schema, list):
-        return [_without_prose(item) for item in schema]
-    if not isinstance(schema, dict):
-        return schema
-    kept: dict = {}
-    for key, value in schema.items():
-        if key in _SCHEMA_PROSE:
-            continue
-        if key in ("properties", "patternProperties", "$defs", "definitions") and isinstance(
-            value, dict
-        ):
-            kept[key] = {name: _without_prose(sub) for name, sub in value.items()}
-        else:
-            kept[key] = _without_prose(value)
-    return kept
 
 
 def _spoken_line_prompt(line: str, *, kind: str) -> str:
@@ -215,23 +241,99 @@ class NativeLiveVoiceSession(LiveVoiceSession):
         self._native_config: RealtimeSessionConfig | None = None
         self._sent_memory = ""
 
+    def _build_native_session_config(
+        self, identity_text: str, wishes_text: str, model: str, voice: str,
+    ) -> tuple[RealtimeSessionConfig, list[Any]]:
+        assert self._tools is not None
+        language_rule = spoken_language_rule(self._conversation_language)
+        tools = self._tool_declarations()
+        has_run_skill = any(
+            d.name in {"run-skill", "run_skill"} for d in self._tools.catalog()
+        )
+        skills_roster = (
+            skills_directive(compact=self._declaration_budget_tokens() > 0)
+            if has_run_skill
+            else ""
+        )
+        cfg = RealtimeSessionConfig(
+            model=model,
+            language=self._language,
+            voice=voice,
+            instructions=(
+                (identity_text or name_directive(""))
+                + "\n\n"
+                + PRODUCT_BRIEF
+                + " "
+                + language_rule
+                + conversation_rules("your tools")
+                + "Use your tools directly "
+                "for actions, private information and current facts. Use discover_tools and "
+                "call_tool for any tool not declared directly. "
+                + (
+                    # Only when Computer Use is on: the tool is then in the catalog.
+                    COMPUTER_CONTROL_RULES
+                    if any(d.name == "computer" for d in self._tools.catalog())
+                    else ""
+                )
+                + " When the user asks for an appshot, call take_appshot. "
+                "Request confirmation for pending approvals. Use confirm_action only after "
+                "explicit approval. A started job is not complete. Never invent tool results. "
+                "Several orders can run at once: a function answered as pending with a "
+                "task_id keeps running in the background and its result is handed to you "
+                "later. Say that it is running, take the next request, never call it again; "
+                "use task_status when the user asks how far a task is or wants one stopped. "
+                "Use workspace-orchestrate for coding agents. To assign work to an "
+                "existing agent, resolve, then send to the returned stable IDs. "
+                "For a NEW coding agent call workspace-orchestrate create (cli, count, "
+                "prompt) in the named or visible workspace or project; never spawn_worker. "
+                "It opens as a chat thread; pass mode grid only when the user asked for a "
+                "terminal, a pane or the grid. "
+                "'Agent' alone means a coding agent unless the user clearly means a team "
+                "agent. "
+                "Explicit references override the visible workspace; ask on ambiguity. "
+                "Do not switch the UI to address another workspace. Reuse request_id on "
+                "retries and never replay uncertain delivery. "
+                + WORKSPACE_INSPECTION_RULE
+                + WORK_STATUS_RULE
+                + ON_SCREEN_RULE
+                + TEAM_TALK_RULE
+                + AGENT_BRIEF_RULE
+                + wishes_text
+                + ("\n\n" + skills_roster if skills_roster else "")
+                + ("\n\n" + self._call_brief if self._call_brief else "")
+            ),
+            history=tuple(
+                {"role": item["role"], "text": item["delta"]} for item in self._initial_seed
+            ),
+            tools=tools,
+        )
+        return cfg, tools
+
     async def _start(self, message: dict) -> None:
         self._adopt_desktop_session()
+        from dodaios.core.runtime_refs import get_speech_pipeline
+
+        anchor = (
+            getattr(get_speech_pipeline(), "_voice_start_monotonic", None)
+            if self._parent_owned else None
+        )
+        self._startup_timing = StartupTimings(self.session_id, anchor)
+        self._startup_timing.mark("audio_start_received")
         gateway = get_supervisor_tool_gateway()
         if gateway is None:
             raise RuntimeError("Dodaios tools are still starting.")
-        root = user_data_dir()
-        await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
-        self._ledger = await asyncio.to_thread(LiveLedger, root / "live.sqlite3")
-        self._tools = LiveTools(
-            gateway, self._ledger, self.session_id, language=self._language, backend_model=""
-        )
-        self._tools.ask_hangup = self._ask_voice_hangup
+        staged_tcp: tuple[str, int, Any] | None = None
         try:
             if self._shares_desktop_voice:
                 claim(self)
-            # Off the loop, like the GPT-Live start: it reads the whole conversation.
-            self._initial_seed = await asyncio.to_thread(self._take_initial_context)
+            identity_text, memory_text, wishes_text, staged_tcp = (
+                await self._prepare_native_local_state()
+            )
+            assert self._ledger is not None
+            self._tools = LiveTools(
+                gateway, self._ledger, self.session_id, language=self._language, backend_model=""
+            )
+            self._tools.ask_hangup = self._ask_voice_hangup
             settings = getattr(self._config.brain, "providers", {}).get(self.active_provider)
             # The active provider's own model only. ``[brain.realtime].model``
             # belongs to whichever card last wrote it (the OpenAI Live card)
@@ -239,70 +341,25 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             # was handed another provider's model id. Empty = adapter default.
             model = getattr(settings, "model", "") or ""
             self._active_model = model
-            language_rule = spoken_language_rule(self._conversation_language)
-            cfg = RealtimeSessionConfig(
-                model=model,
-                language=self._language,
-                voice=getattr(settings, "voice", "") or "",
-                instructions=(
-                    (_identity(self._config, include_memory=False) or name_directive(""))
-                    + "\n\n"
-                    + PRODUCT_BRIEF
-                    + " "
-                    + language_rule
-                    + conversation_rules("your tools")
-                    + "Use your tools directly "
-                    "for actions, private information and current facts. Use discover_tools and "
-                    "call_tool for any tool not declared directly. "
-                    + (
-                        # Only when Computer Use is on: the tool is then in the catalog.
-                        COMPUTER_CONTROL_RULES
-                        if any(d.name == "computer" for d in self._tools.catalog())
-                        else ""
-                    )
-                    + " When the user asks for an appshot, call take_appshot. "
-                    "Request confirmation for pending approvals. Use confirm_action only after "
-                    "explicit approval. A started job is not complete. Never invent tool results. "
-                    "Several orders can run at once: a function answered as pending with a "
-                    "task_id keeps running in the background and its result is handed to you "
-                    "later. Say that it is running, take the next request, never call it again; "
-                    "use task_status when the user asks how far a task is or wants one stopped. "
-                    "Use workspace-orchestrate for coding agents. To assign work to an "
-                    "existing agent, resolve, then send to the returned stable IDs. "
-                    "For a NEW coding agent call workspace-orchestrate create (cli, count, "
-                    "prompt) in the named or visible workspace or project; never spawn_worker. "
-                    "It opens as a chat thread; pass mode grid only when the user asked for a "
-                    "terminal, a pane or the grid. "
-                    "'Agent' alone means a coding agent unless the user clearly means a team "
-                    "agent. "
-                    "Explicit references override the visible workspace; ask on ambiguity. "
-                    "Do not switch the UI to address another workspace. Reuse request_id on "
-                    "retries and never replay uncertain delivery. "
-                    + WORKSPACE_INSPECTION_RULE
-                    + WORK_STATUS_RULE
-                    + ON_SCREEN_RULE
-                    + TEAM_TALK_RULE
-                    + AGENT_BRIEF_RULE
-                    + wishes_rule()
-                    + ("\n\n" + self._call_brief if self._call_brief else "")
-                ),
-                history=tuple(
-                    {"role": item["role"], "text": item["delta"]} for item in self._initial_seed
-                ),
-                tools=self._tool_declarations(),
+            reconcile = getattr(self._tools, "reconcile_catalog", None)
+            if callable(reconcile):
+                await reconcile()
+            cfg, tools = self._build_native_session_config(
+                identity_text, wishes_text, model, getattr(settings, "voice", "") or "",
             )
             self._native_config = cfg
-            await self._refuse_unless_duplex_ready()
-            from dodaios.live.recovery import connection_permit
-
-            await connection_permit()
-            self._sent_memory = _memory()
-            self._connection = await self._provider.open_session(
-                replace(cfg, instructions=cfg.instructions + self._sent_memory)
-            )
+            self._declared_tool_signature = json.dumps(tools, sort_keys=True)
+            self._sent_memory = memory_text
+            self._startup_timing.mark("local_setup_ready")
+            self._startup_timing.mark("provider_open")
+            open_cfg = replace(cfg, instructions=cfg.instructions + self._sent_memory)
+            await self._run_native_open(message, open_cfg, staged_tcp)
+            staged_tcp = None
+            if self._closing:
+                return
+            self._startup_timing.mark("provider_ready")
             self._active_model = getattr(self._connection, "model", "") or model
             from dodaios.core.events import (
-                RealtimeSessionReady,
                 VoiceSessionStarted,
                 VoiceTurnStarted,
             )
@@ -321,22 +378,15 @@ class NativeLiveVoiceSession(LiveVoiceSession):
                         turn_id=self._archive_turn_id,
                     )
                 )
-                await self._bus.publish(
-                    RealtimeSessionReady(
-                        session_id=self.session_id,
-                        provider=self.active_provider,
-                        model=self._active_model,
-                        language=self._language,
-                        surface=self._surface,
-                    )
-                )
             rate = int(self._provider.input_sample_rate)
             self._resampler = StreamingPcm16Resampler(int(message.get("sample_rate", 48000)), rate)
             if self._shares_desktop_voice:
                 register(self)
             self._pump_task = asyncio.create_task(self._pump(), name="native-live-events")
-            await self._take_startup_input(message)
             self._watch_input_mute()
+            if self._closing:
+                return
+            self._startup_timing.mark("audio_ready")
             await self._send_json(
                 {
                     "type": "audio_ready",
@@ -344,7 +394,7 @@ class NativeLiveVoiceSession(LiveVoiceSession):
                         getattr(getattr(self._config, "ui", None), "sound_effects", True)
                     ),
                     "provider": self.active_provider,
-                    "model": model,
+                    "model": self._active_model,
                     "input_sample_rate": rate,
                     "output_sample_rate": self._provider.output_sample_rate,
                     "language": self._language,
@@ -352,12 +402,89 @@ class NativeLiveVoiceSession(LiveVoiceSession):
                     "input_muted": self._input_muted,
                 }
             )
+            if self._closing:
+                return
+            await self._publish_native_ready()
+            self._startup_timing.mark("ready_notifications_done")
             # Audio flows over this socket: results that finished before the
             # call may be offered at the first pause, which is now.
             self._notify_pause()
         except BaseException:
+            if staged_tcp is not None:
+                from dodaios.core.tcp_prestage import close_socket_quietly
+
+                close_socket_quietly(staged_tcp[2])
             await self.end(reason="error")
             raise
+
+    async def _run_native_open(
+        self,
+        message: dict,
+        open_cfg: RealtimeSessionConfig,
+        staged_tcp: tuple[str, int, Any] | None,
+    ) -> None:
+        from dodaios.core.tcp_prestage import attach_staged_tcp_socket, clear_staged_tcp_socket
+
+        if staged_tcp is not None:
+            attach_staged_tcp_socket(staged_tcp[0], staged_tcp[1], staged_tcp[2])
+        opening = asyncio.create_task(
+            self._open_with_input_handoff(message, open_cfg),
+            name="native-live-startup",
+        )
+        self._opening_task = opening
+        try:
+            await opening
+        finally:
+            if staged_tcp is not None:
+                clear_staged_tcp_socket(staged_tcp[0], staged_tcp[1], staged_tcp[2])
+            if self._opening_task is opening:
+                self._opening_task = None
+
+    async def _prepare_native_local_state(
+        self,
+    ) -> tuple[str, str, str, tuple[str, int, Any] | None]:
+        from dodaios.live import prestage
+
+        root = user_data_dir()
+        ledger_path = root / "live.sqlite3"
+        staged = (
+            await prestage.claim(self.session_id, expected_ledger_path=ledger_path)
+            if self._shares_desktop_voice
+            else None
+        )
+        staged_tcp: tuple[str, int, Any] | None = None
+        try:
+            (
+                self._ledger,
+                self._initial_seed,
+                (identity_text, memory_text, wishes_text),
+                _,
+                _,
+            ) = await asyncio.gather(
+                prestage.open_or_claim_ledger(
+                    self, staged, root, ledger_path, LiveLedger, _REAL_LIVE_LEDGER
+                ),
+                prestage.load_or_claim_context(self, staged, LiveVoiceSession),
+                prestage.load_or_claim_native_prompts(
+                    staged,
+                    self._config,
+                    _identity,
+                    _REAL_IDENTITY,
+                    _memory,
+                    _REAL_MEMORY,
+                    wishes_rule,
+                    _REAL_WISHES,
+                ),
+                self._refuse_unless_duplex_ready(),
+                prestage.take_connection_permit(),
+            )
+            if staged is not None and staged.tcp_socket is not None:
+                staged_tcp = (staged.tcp_host, staged.tcp_port, staged.tcp_socket)
+                staged.tcp_socket = None
+        finally:
+            if staged is not None:
+                staged.close_unused()
+        return identity_text, memory_text, wishes_text, staged_tcp
 
     def _declaration_budget_tokens(self) -> int:
         """The smaller of the config bound and the provider's own budget; 0 = none.
@@ -402,6 +529,29 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             self.active_provider,
         )
         return fitted
+
+    async def _refresh_native_tool_declarations(self) -> None:
+        """Reconcile a newly connected plugin or MCP before the next native turn."""
+        if self._tools is None or self._connection is None:
+            return
+        reconcile = getattr(self._tools, "reconcile_catalog", None)
+        if callable(reconcile):
+            await reconcile()
+        declarations = self._tool_declarations()
+        signature = json.dumps(declarations, sort_keys=True)
+        if signature == getattr(self, "_declared_tool_signature", None):
+            return
+        update = getattr(self._connection, "update_session", None)
+        if not callable(update):
+            log.info("Native voice tool catalog changed; this transport applies it on reconnect")
+            return
+        try:
+            await update(tools=declarations)
+            if self._native_config is not None:
+                self._native_config = replace(self._native_config, tools=declarations)
+            self._declared_tool_signature = signature
+        except Exception:  # noqa: BLE001  # broad-except: refreshing tool declarations must not abort an active call
+            log.warning("Native voice tool declaration refresh failed", exc_info=True)
 
     async def _refuse_unless_duplex_ready(self) -> None:
         """Refuse within a second, in the provider's own words, when it cannot talk.
@@ -480,6 +630,20 @@ class NativeLiveVoiceSession(LiveVoiceSession):
                     log.debug("Native audio send failed; closing transport", exc_info=True)
                     await self._connection.close()
 
+    async def _publish_native_ready(self) -> None:
+        from dodaios.core.events import RealtimeSessionReady
+
+        if self._bus is not None:
+            await self._bus.publish(
+                RealtimeSessionReady(
+                    session_id=self.session_id,
+                    provider=self.active_provider,
+                    model=self._active_model,
+                    language=self._language,
+                    surface=self._surface,
+                )
+            )
+
     async def _open_replacement(self, history: list[dict]) -> None:
         assert self._native_config is not None
         native_history = tuple(
@@ -494,6 +658,7 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             + self._sent_memory,
         )
         self._connection = await self._provider.open_session(cfg)
+        self._active_model = getattr(self._connection, "model", "") or cfg.model
         await self._send_json(
             {
                 "type": "audio_ready",
@@ -506,6 +671,8 @@ class NativeLiveVoiceSession(LiveVoiceSession):
                 "reconnected": True,
             }
         )
+
+        await self._publish_native_ready()
 
     async def _request_native_response(self, language: str, text: str, revision: int) -> None:
         # The turn's language is decided once (``turn_language``); a provider
@@ -586,6 +753,58 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             self._notify_ended()
             self._closed.set()
 
+    async def _handle_native_barge_in(self, event: Any) -> None:
+        self._hangup_suppress_output = False
+        # A barge-in into a report: the user heard its start and chose to
+        # talk. The report is in the model's context for follow-ups.
+        self._report_finished(delivered=True)
+        barge_in = event.type == "speech_started" and (self._speaking or self.playback_active)
+        self._speaking = False
+        self._thinking = False
+        if barge_in:
+            await self._interrupt_reply()
+        await self._emit_indicator({"type": "tts_cancel"})
+        if (
+            event.type == "speech_started"
+            and not self._closing
+            and not self._recovering
+            and (self._native_config is not None or self._declared_tool_signature is not None)
+        ):
+            await self._refresh_native_tool_declarations()
+
+    async def _record_native_usage(self, event: Any) -> None:
+        assert self._ledger is not None
+        usage = event.usage or {}
+        await asyncio.to_thread(
+            self._ledger.backend_usage,
+            self.session_id,
+            str(uuid4()),
+            self._active_model,
+            usage,
+        )
+        if self._bus is not None:
+            from dodaios.brain.cost import calculate_realtime_cost_usd
+            from dodaios.core.events import BrainTurnCompleted
+
+            await self._bus.publish(
+                BrainTurnCompleted(
+                    provider=self.active_provider,
+                    model=self._active_model,
+                    tokens_in=usage.get("input_total", 0),
+                    tokens_out=usage.get("output_total", 0),
+                    tokens_cached=usage.get("input_cached", 0),
+                    cost_usd=calculate_realtime_cost_usd(
+                        self._active_model,
+                        usage.get("input_text", 0),
+                        usage.get("output_text", 0),
+                        usage.get("input_audio", 0),
+                        usage.get("output_audio", 0),
+                    ),
+                    finish_reason="realtime_usage",
+                )
+            )
+        await self._send_json({"type": "live_backend_usage", "usage": event.usage})
+
     async def _native_event(self, event: Any) -> None:
         assert self._tools is not None and self._ledger is not None
         if event.type in {
@@ -593,27 +812,23 @@ class NativeLiveVoiceSession(LiveVoiceSession):
         }:
             self._native_turn_complete = False
         if event.type == "audio_delta" and event.audio is not None:
+            if self._hangup_suppress_output:
+                return
             self._report_started()
             await self._note_speaking()
             await self._send_binary(event.audio.pcm)
         elif event.type in {"input_transcript", "output_transcript_delta"}:
             await self._native_transcript(event)
         elif event.type == "tool_call":
+            if await reject_native_tool_if_hangup_suppressed(self, event):
+                return
             # The model is answering the report, starting with a tool.
             self._report_started()
             await self._note_thinking()
             task = asyncio.create_task(self._call(event, self._tools.revision))
             self._track_job(task)
         elif event.type in {"interrupted", "speech_started"}:
-            # A barge-in into a report: the user heard its start and chose to
-            # talk. The report is in the model's context for follow-ups.
-            self._report_finished(delivered=True)
-            barge_in = event.type == "speech_started" and (self._speaking or self.playback_active)
-            self._speaking = False
-            self._thinking = False
-            if barge_in:
-                await self._interrupt_reply()
-            await self._emit_indicator({"type": "tts_cancel"})
+            await self._handle_native_barge_in(event)
         elif event.type == "turn_complete":
             self._native_turn_complete = True
             self._report_finished(delivered=True)
@@ -621,40 +836,35 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             await self._note_turn_end()
             self._notify_pause()
         elif event.type == "usage":
-            usage = event.usage or {}
-            await asyncio.to_thread(
-                self._ledger.backend_usage,
-                self.session_id,
-                str(uuid4()),
-                self._active_model,
-                usage,
-            )
-            if self._bus is not None:
-                from dodaios.brain.cost import calculate_realtime_cost_usd
-                from dodaios.core.events import BrainTurnCompleted
-
-                await self._bus.publish(
-                    BrainTurnCompleted(
-                        provider=self.active_provider,
-                        model=self._active_model,
-                        tokens_in=usage.get("input_total", 0),
-                        tokens_out=usage.get("output_total", 0),
-                        tokens_cached=usage.get("input_cached", 0),
-                        cost_usd=calculate_realtime_cost_usd(
-                            self._active_model,
-                            usage.get("input_text", 0),
-                            usage.get("output_text", 0),
-                            usage.get("input_audio", 0),
-                            usage.get("output_audio", 0),
-                        ),
-                        finish_reason="realtime_usage",
-                    )
-                )
-            await self._send_json({"type": "live_backend_usage", "usage": event.usage})
+            await self._record_native_usage(event)
         elif event.type == "error":
             if not getattr(event, "recoverable", False):
                 raise RuntimeError("Native voice connection failed")
             log.warning("Native voice rejected a recoverable operation")
+
+    async def _note_native_user_transcript(
+        self, text: str, segment_id: str, is_final: bool,
+    ) -> None:
+        assert self._tools is not None
+        self._hangup_suppress_output = False
+        note_live_user_caption(self._tools, text, segment_id, is_final=is_final)
+        if not is_final:
+            return
+        self._tools.revision += 1
+        if self._bus is not None:
+            from dodaios.core.events import BrainTurnStarted
+
+            await self._bus.publish(BrainTurnStarted(
+                source_layer="live.native", trace_id=self._indicator_trace_id,
+                provider=self.active_provider, model=self._active_model,
+            ))
+        if not self._closing and not self._recovering:
+            if self._native_config is not None or self._declared_tool_signature is not None:
+                await self._refresh_native_tool_declarations()
+            self._resume_needs_input = False
+            self._tools.accept_new_input()
+            self._reconnect_attempts = 0
+        self._update_user_language(text)
 
     async def _native_transcript(self, event: Any) -> None:
         """Project captions, then persist each accepted transcript fragment."""
@@ -663,6 +873,8 @@ class NativeLiveVoiceSession(LiveVoiceSession):
         role: Literal["user", "assistant"] = (
             "user" if event.type == "input_transcript" else "assistant"
         )
+        if role == "assistant" and self._hangup_suppress_output:
+            return
         stamp = time.monotonic_ns() // 1_000_000
         event_id = str(uuid4())
         caption = self._transcript.feed(
@@ -671,53 +883,29 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             start_ms=stamp, end_ms=stamp, snapshot=role == "user",
         )
         if role == "user":
-            self._tools.note_user_caption(text, caption.segment_id)
-            if event.is_final:
-                self._tools.revision += 1
-                if self._bus is not None:
-                    from dodaios.core.events import BrainTurnStarted
-
-                    await self._bus.publish(BrainTurnStarted(
-                        source_layer="live.native", trace_id=self._indicator_trace_id,
-                        provider=self.active_provider, model=self._active_model,
-                    ))
-                if not self._closing and not self._recovering:
-                    self._resume_needs_input = False
-                    self._tools.accept_new_input()
-                    self._reconnect_attempts = 0
-                self._update_user_language(text)
-                if not getattr(self._connection, "creates_responses_automatically", True):
-                    task = asyncio.create_task(self._request_native_response(
-                        self._conversation_language or self._language, text, self._tools.revision,
-                    ))
-                    self._control_tasks.add(task)
-                    task.add_done_callback(self._control_tasks.discard)
-        if role == "assistant":
+            await self._note_native_user_transcript(text, caption.segment_id, bool(event.is_final))
+        else:
             self._report_started()
         if role == "assistant" or event.is_final:
             await asyncio.to_thread(
                 self._ledger.append,
-                TranscriptFragment(
-                    self.session_id,
-                    event_id,
-                    role,
-                    text,
-                    stamp,
-                    stamp,
-                ),
+                TranscriptFragment(self.session_id, event_id, role, text, stamp, stamp),
             )
         await self._send_json(
-            {
-                "type": "transcript",
-                "role": role,
-                "text": text,
-                "is_final": event.is_final,
-            }
+            {"type": "transcript", "role": role, "text": text, "is_final": event.is_final}
         )
         if self._bus is not None:
             await self._bus.publish(caption)
         if role == "user" and event.is_final:
             self._transcript.finish("user")
+            if await self._handle_voice_hangup(text, turn_key=caption.segment_id):
+                return
+            if not getattr(self._connection, "creates_responses_automatically", True):
+                task = asyncio.create_task(self._request_native_response(
+                    self._conversation_language or self._language, text, self._tools.revision,
+                ))
+                self._control_tasks.add(task)
+                task.add_done_callback(self._control_tasks.discard)
 
     async def _call(self, event: Any, revision: int) -> None:
         assert self._tools is not None
@@ -734,6 +922,15 @@ class NativeLiveVoiceSession(LiveVoiceSession):
                 deadline_s=_TOOL_DEADLINE_S,
             )
             if self._closing:
+                from dodaios.live.chat_handoff import handoff_tool_result_to_chat
+
+                handoff_tool_result_to_chat(
+                    self,
+                    str(event.call_id or uuid4()),
+                    event.tool_name,
+                    event.tool_args or {},
+                    result,
+                )
                 return
             result = await self._send_tool_images(result)
             self._native_turn_complete = False
@@ -804,20 +1001,34 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             raise
         return True
 
+    async def _deliver_hangup_prompt(self, text: str, language: str) -> None:
+        from dodaios.realtime.protocol import PHONE_SURFACE
+
+        if self._surface == PHONE_SURFACE:
+            await self.speak_line(text, kind="clarify")
+            return
+        await self._interrupt_reply()
+        await self._ask_voice_hangup(text, language=language)
+
     async def handle_control(self, message: dict) -> None:
         if self._closing:
             return
         if message.get("type") == "text_input" and self._connection is not None:
             self._native_turn_complete = False
+            text = str(message.get("text", ""))
             if self._tools is not None:
-                self._tools.user_text = str(message.get("text", ""))
+                self._tools.user_text = text
                 self._update_user_language(self._tools.user_text)
                 self._tools.revision += 1
                 if not self._recovering:
                     self._resume_needs_input = False
                     self._tools.accept_new_input()
                     self._reconnect_attempts = 0
-            await self._connection.send_text(str(message.get("text", "")))
+                if await self._handle_voice_hangup(
+                    text, turn_key=f"typed:{self._tools.revision}",
+                ):
+                    return
+            await self._connection.send_text(text)
         else:
             await super().handle_control(message)
 
@@ -870,11 +1081,15 @@ class NativeLiveVoiceSession(LiveVoiceSession):
         self._stop_watching_input_mute()
         self._clear_media_levels()
         self._closing = True
+        from dodaios.live.chat_handoff import flush_undelivered_tasks_to_chat
+
+        flush_undelivered_tasks_to_chat(self)
         self._task_reports.clear()
         await self._publish_phase("idle")
         self._hangup_reason = reason
         unregister(self.session_id, owner=self)
         self._notify_ended()
+        await emit_audio_stopping(self)
         if self._tools is not None:
             await self._tools.close()
         for task in list(self._control_tasks):
@@ -882,7 +1097,7 @@ class NativeLiveVoiceSession(LiveVoiceSession):
         await asyncio.gather(*self._control_tasks, return_exceptions=True)
         if self._connection is not None:
             await self._connection.close()
-        if self._pump_task is not None:
+        if self._pump_task is not None and self._pump_task is not asyncio.current_task():
             self._pump_task.cancel()
             await asyncio.gather(self._pump_task, return_exceptions=True)
         if self._ledger is not None:
@@ -892,8 +1107,11 @@ class NativeLiveVoiceSession(LiveVoiceSession):
             if self._jobs or self._background_work:
                 from dodaios.live.runtime import retain_work
 
-                retain_work((*self._jobs, *self._background_work), self._ledger)
+                retain_work(
+                    cast("tuple[asyncio.Task[Any], ...]", (*self._jobs, *self._background_work)),
+                    self._ledger,
+                )
             else:
                 await asyncio.to_thread(self._ledger.close)
         self._closed.set()
-        await self._send_json({"type": "audio_closed"})
+        await emit_live_hangup_teardown(self, reason, require_connection=False)

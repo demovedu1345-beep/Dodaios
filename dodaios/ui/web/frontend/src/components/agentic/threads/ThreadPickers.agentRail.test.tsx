@@ -1,15 +1,29 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAgentRailPreferences } from "@/components/agentchat/agentRailPreferences";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ComposerDraft, ProviderOption } from "@/store/agentChat";
-import { AgentModelPicker } from "./ThreadPickers";
 
-vi.mock("@/i18n", () => ({ useT: () => (key: string) => key, useLocaleChunk: () => true }));
+let useAgentRailPreferences: typeof import("@/components/agentchat/agentRailPreferences").useAgentRailPreferences;
+let AgentModelPicker: typeof import("./ThreadPickers").AgentModelPicker;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/i18n", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/i18n")>()),
+    useT: () => (key: string) => key,
+    useLocaleChunk: () => true,
+  }));
+  ({ useAgentRailPreferences } = await import("@/components/agentchat/agentRailPreferences"));
+  ({ AgentModelPicker } = await import("./ThreadPickers"));
+});
 
 afterEach(() => {
   cleanup();
   useAgentRailPreferences.setState({ favoritesOnly: false, favorites: [], hidden: [] });
   useAgentRailPreferences.persist.clearStorage();
+});
+afterAll(() => {
+  vi.doUnmock("@/i18n");
+  vi.resetModules();
 });
 
 const providers = [

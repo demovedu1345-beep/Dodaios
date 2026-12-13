@@ -1,47 +1,62 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChatProvider, AgentChatSession } from "@/lib/agentChatApi";
 import type { CloudCapability } from "@/lib/agentCloudApi";
 import type { IdeProject } from "@/lib/agenticIdeApi";
-import { useEventStore } from "@/store/events";
 
-const cloudApi = vi.hoisted(() => ({
+const cloudApi = {
   fetchSessionCloudStatus: vi.fn(),
   fetchSessionCloudDiff: vi.fn(),
   applySessionCloudResult: vi.fn(),
-}));
-vi.mock("@/lib/agentCloudApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/agentCloudApi")>()),
-  ...cloudApi,
-}));
-
-const computers = vi.hoisted(() => ({ rows: [] as unknown[] }));
-vi.mock("@/hooks/useComputers", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/useComputers")>()),
-  useComputerChoiceList: () => ({ computers: computers.rows, loaded: true }),
-}));
-
-const git = vi.hoisted(() => ({
+  syncSessionCloud: vi.fn(),
+};
+const computers = { rows: [] as unknown[] };
+const git = {
   inspectGit: vi.fn(),
   prepareGit: vi.fn(),
   fetchLinkedRepos: vi.fn(),
   cloneGitHubRepo: vi.fn(),
   fetchGitHubBranches: vi.fn(),
-}));
-vi.mock("@/lib/gitApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/gitApi")>()),
-  ...git,
-}));
+};
+const ghOverview = { fetchGitHubRepos: vi.fn() };
 
-const ghOverview = vi.hoisted(() => ({ fetchGitHubRepos: vi.fn() }));
-vi.mock("@/components/agentic/sidePanel/git/gitOverviewApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/agentic/sidePanel/git/gitOverviewApi")>()),
-  ...ghOverview,
-}));
+let useEventStore: typeof import("@/store/events").useEventStore;
+let ThreadBranchBar: typeof import("./ThreadBranchBar").ThreadBranchBar;
+let ThreadCloudBar: typeof import("./ThreadCloudBar").ThreadCloudBar;
+let ThreadMachineChip: typeof import("./ThreadMachineChip").ThreadMachineChip;
 
-import { ThreadBranchBar } from "./ThreadBranchBar";
-import { ThreadCloudBar } from "./ThreadCloudBar";
-import { ThreadMachineChip } from "./ThreadMachineChip";
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/lib/agentCloudApi", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/agentCloudApi")>()),
+    ...cloudApi,
+  }));
+  vi.doMock("@/hooks/useComputers", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/hooks/useComputers")>()),
+    useComputerChoiceList: () => ({ computers: computers.rows, loaded: true }),
+  }));
+  vi.doMock("@/lib/gitApi", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/gitApi")>()),
+    ...git,
+  }));
+  vi.doMock("@/components/agentic/sidePanel/git/gitOverviewApi", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/components/agentic/sidePanel/git/gitOverviewApi")>()),
+    ...ghOverview,
+  }));
+
+  ({ useEventStore } = await import("@/store/events"));
+  ({ ThreadBranchBar } = await import("./ThreadBranchBar"));
+  ({ ThreadCloudBar } = await import("./ThreadCloudBar"));
+  ({ ThreadMachineChip } = await import("./ThreadMachineChip"));
+});
+
+afterAll(() => {
+  vi.doUnmock("@/lib/agentCloudApi");
+  vi.doUnmock("@/hooks/useComputers");
+  vi.doUnmock("@/lib/gitApi");
+  vi.doUnmock("@/components/agentic/sidePanel/git/gitOverviewApi");
+  vi.resetModules();
+});
 
 const CLAUDE_CLOUD: CloudCapability = {
   label: "Claude Cloud",
@@ -256,4 +271,44 @@ describe("ThreadCloudBar", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("thread-cloud-apply")); });
     expect(useEventStore.getState().toasts.at(-1)?.message).toContain("claude --teleport session_01ABC");
   });
+
+  it("refreshes the same task after a follow-up and hides the previous result while it runs", async () => {
+    const bar = (running: boolean) => <ThreadCloudBar session={baseSession} cloud={CODEX_CLOUD} running={running} />;
+    const view = render(bar(false));
+    await screen.findByText("ready");
+    view.rerender(bar(true));
+    expect(screen.queryByText("ready")).toBeNull();
+    expect((screen.getByTestId("thread-cloud-apply") as HTMLButtonElement).disabled).toBe(true);
+
+    cloudApi.fetchSessionCloudStatus.mockResolvedValue({
+      task_id: "task_123", status: "failed", can_diff: false, can_apply: false,
+    });
+    view.rerender(bar(false));
+    await screen.findByText("failed");
+    expect(cloudApi.fetchSessionCloudStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("task_123")).toBeTruthy();
+  });
+
+  it("shows live running state and triggers sync on Refresh for live-reattach Claude Cloud threads", async () => {
+    const claudeLive: CloudCapability = { ...CLAUDE_CLOUD, supports_live_reattach: true };
+    cloudApi.syncSessionCloud.mockReset().mockResolvedValue({ ok: true, syncing: true, running: true });
+    cloudApi.fetchSessionCloudStatus.mockResolvedValue({
+      runner: "claude-cli", mode: "session", task_id: "session_01LIVE", status: "idle",
+      url: "https://claude.ai/code/session_01LIVE", summary: "", can_diff: false, can_apply: true,
+    });
+    const claudeSession = {
+      ...baseSession,
+      provider: "claude-api",
+      computer_id: "cloud",
+      vendor_session: "session_01LIVE",
+    };
+    const { rerender } = render(<ThreadCloudBar session={claudeSession} cloud={claudeLive} running />);
+    expect(screen.getByText(/running/i)).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByTestId("thread-cloud-refresh")); });
+    expect(cloudApi.syncSessionCloud).toHaveBeenCalledWith("s-cloud-1");
+
+    rerender(<ThreadCloudBar session={claudeSession} cloud={claudeLive} running={false} />);
+    await screen.findByText("idle");
+  });
 });
+

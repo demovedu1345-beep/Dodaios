@@ -17,11 +17,19 @@ from typing import Any
 from dodaios.core.branding import MCP_TOOLS_SERVER_NAME
 from dodaios.core.google_access import call_options
 from dodaios.core.mcp_names import cli_tool_name
+from dodaios.core.turn_language import resolve_conversation_language
 from dodaios.core.voice_tool_context import voice_tool_scope
+from dodaios.speech.hangup import (
+    HangupConfirmation,
+    hangup_cancelled_reply,
+    hangup_confirmation_question,
+    user_asked_to_hang_up,
+)
 
 log = logging.getLogger(__name__)
 
 _CONTEXT = "get_call_context"
+_END_CALL = "end_call"
 #: The client reaches every MCP server through this one tool of its own.
 _CLIENT_MCP_TOOL = "call_mcp_tool"
 _REQUEST_FILE = "tool-request.json"
@@ -62,7 +70,14 @@ _RULES = (
     "and work. Call them directly through call_mcp_tool with the server name \"dodaios\". "
     "The tools and their arguments are listed below, so do not read their schema files "
     "first. Shell commands and file writes are switched off in this call. Report an action "
-    "only after the tool succeeds.\n"
+    "only after the tool succeeds. On an explicit agent order, dispatch promptly and report "
+    "the creation receipt or the actual refusal. For screenshots the person sent, use "
+    "get_call_context for this call's image IDs in capture order. Pass the selected ID in "
+    "image_refs. A gallery ID cannot be handed off. "
+    "When the person asks to hang up or end the call in any language, call end_call through "
+    "call_mcp_tool with server name \"dodaios\". Dodaios asks for confirmation first: wait "
+    "for a separate explicit yes to that question and then call end_call again. Never claim "
+    "to have hung up unless end_call succeeded.\n"
 )
 
 
@@ -102,6 +117,34 @@ def _signature(schema: Any) -> str:
     return ", ".join(parts)
 
 
+def _spoken_turns(text: str) -> list[tuple[str, str]]:
+    """Every user turn inside ``<talker_agent_context>``, paired with its timestamp."""
+    talk = _TALK.search(text)
+    if talk is None:
+        return [("", text)] if text else []
+    turns: list[tuple[str, str]] = []
+    stamp = ""
+    said: list[str] = []
+    for line in talk.group(1).splitlines():
+        stripped = line.strip()
+        match = _TALK_LINE.match(stripped)
+        if match is None:
+            continue
+        if match.group(1) == "talker":
+            if said:
+                turns.append((stamp, " ".join(said)))
+                said = []
+            continue
+        if not said:
+            stamp = stripped.partition("]")[0]
+        words = match.group(2).strip().strip('"').rstrip("-").strip()
+        if words:
+            said.append(words)
+    if said:
+        turns.append((stamp, " ".join(said)))
+    return turns
+
+
 def spoken_request(text: str) -> str:
     """The person's own words out of what the client hands its thinking model.
 
@@ -110,22 +153,8 @@ def spoken_request(text: str) -> str:
     said last may count as their request; the briefing's own wording ("agent",
     "task") must never satisfy a check for what they asked.
     """
-    talk = _TALK.search(text)
-    if talk is None:
-        return text
-    said: list[str] = []
-    answered = False
-    for line in talk.group(1).splitlines():
-        match = _TALK_LINE.match(line.strip())
-        if match is None:
-            continue
-        if match.group(1) == "talker":
-            answered = True
-            continue
-        if answered:
-            said, answered = [], False
-        said.append(match.group(2).strip().strip('"').rstrip("-").strip())
-    return " ".join(part for part in said if part)
+    turns = _spoken_turns(text)
+    return turns[-1][1] if turns else ""
 
 
 def _tool_line(item: Any, limit: int) -> str:
@@ -191,6 +220,11 @@ class GoogleVoiceTools:
     def __init__(
         self, cfg: Any, call_id: str, language: str, bridge: Any, *, basis: str = "chosen",
         used: list[tuple[int, str]] | None = None,
+        hangup: HangupConfirmation | None = None,
+        on_ask_hangup: Any = None,
+        on_confirm_hangup: Any = None,
+        on_cancel_hangup: Any = None,
+        on_hangup_armed: Any = None,
     ) -> None:
         self.cfg = cfg
         self.call_id = call_id
@@ -207,10 +241,27 @@ class GoogleVoiceTools:
         #: The tools this call ran, each with the moment it returned (ns). The
         #: caller's own list when it gave one: it outlives these tools.
         self.used: list[tuple[int, str]] = used if used is not None else []
+        self._hangup = hangup if hangup is not None else HangupConfirmation()
+        self._on_ask_hangup = on_ask_hangup
+        self._on_confirm_hangup = on_confirm_hangup
+        self._on_cancel_hangup = on_cancel_hangup
+        self._on_hangup_armed = on_hangup_armed
+        self._conversation_language = language
         self._request_files: tuple[Path, ...] = ()
         self._manager: Any = None
+        self._fulfilled_orders: set[tuple[str, str]] = set()
+        #: In-flight tool executions retained across MCP teardown on hangup.
+        self._inflight: set[asyncio.Task[Any]] = set()
 
-    def bind(self, call_id: str, used: list[tuple[int, str]]) -> None:
+    def bind(
+        self, call_id: str, used: list[tuple[int, str]], *,
+        hangup: HangupConfirmation | None = None,
+        on_ask_hangup: Any = None,
+        on_confirm_hangup: Any = None,
+        on_cancel_hangup: Any = None,
+        on_hangup_armed: Any = None,
+        language: str | None = None,
+    ) -> None:
         """Act for the call ``call_id`` from now on: tools started ready for the next call.
 
         Approval cards go to that call, and what its tools ran is noted in
@@ -218,6 +269,22 @@ class GoogleVoiceTools:
         """
         self.call_id = call_id
         self.used = used
+        self._fulfilled_orders.clear()
+        if hangup is not None:
+            self._hangup = hangup
+        else:
+            self._hangup.reset()
+        if on_ask_hangup is not None:
+            self._on_ask_hangup = on_ask_hangup
+        if on_confirm_hangup is not None:
+            self._on_confirm_hangup = on_confirm_hangup
+        if on_cancel_hangup is not None:
+            self._on_cancel_hangup = on_cancel_hangup
+        if on_hangup_armed is not None:
+            self._on_hangup_armed = on_hangup_armed
+        if language:
+            self.language = language
+            self._conversation_language = language
         if self.bridge is not None:
             self.bridge.approve_for(f"voice:{call_id}")
 
@@ -254,7 +321,7 @@ class GoogleVoiceTools:
         # by the approval card of this app (``RealtimeToolBridge._execute_tool``).
         options["permissions"] = {
             "allow": [f"mcp(dodaios/{name})"
-                      for name in (_CONTEXT, *(d["name"] for d in self.declarations))],
+                      for name in (_CONTEXT, _END_CALL, *(d["name"] for d in self.declarations))],
             "deny": ["command(*)", "write_file(*)"],
         }
 
@@ -353,7 +420,7 @@ class GoogleVoiceTools:
             + greeting
         )
 
-    def _client_prompt(self, name: str) -> str:
+    def _client_briefing(self, name: str) -> str:
         data: Any = None
         for path in self._request_files:
             try:
@@ -377,21 +444,188 @@ class GoogleVoiceTools:
                 return ""
         elif wire not in {name, f"mcp_{MCP_TOOLS_SERVER_NAME}_{name}", cli_tool_name(name)}:
             return ""
-        return spoken_request(str(data.get("lastUserInput") or ""))[:16000]
+        return str(data.get("lastUserInput") or "")
+
+    def _client_prompt(self, name: str) -> str:
+        return spoken_request(self._client_briefing(name))[:16000]
+
+    def _resolve_client_prompt(self, briefing: str) -> tuple[str, tuple[str, str] | None]:
+        """Resolve the user words governing this tool call across brief mid-flight asides."""
+        turns = _spoken_turns(briefing)
+        if not turns:
+            return "", None
+        latest_stamp, latest_words = turns[-1]
+        from dodaios.realtime.tools import (
+            is_brief_midflight_interjection,
+            is_explicit_action_order,
+        )
+
+        if is_explicit_action_order(latest_words, language=self.language):
+            return latest_words[:16000], (latest_stamp, latest_words)
+        if is_brief_midflight_interjection(latest_words, language=self.language):
+            for prev_stamp, prev_words in reversed(turns[:-1]):
+                if is_brief_midflight_interjection(prev_words, language=self.language):
+                    continue
+                order_key = (prev_stamp, prev_words)
+                if (
+                    is_explicit_action_order(prev_words, language=self.language)
+                    and order_key not in self._fulfilled_orders
+                ):
+                    return prev_words[:16000], order_key
+                break
+        return latest_words[:16000], None
+
+    def _is_consequential_call(self, name: str, arguments: dict[str, Any]) -> bool:
+        probe = getattr(self.bridge, "is_consequential_call", None)
+        if callable(probe):
+            return bool(probe(name, arguments))
+        return not bool(self.bridge.allows_unprompted_read(name))
+
+    async def _invoke_end_call(self) -> dict[str, Any]:
+        """Host-owned two-turn hang-up gate for Google subscription calls."""
+        briefing = self._client_briefing(_END_CALL)
+        turns = _spoken_turns(briefing)
+        stamp, prompt = turns[-1] if turns else ("", "")
+        clean = " ".join(prompt.split())
+        if not self._conversation_language:
+            pin = getattr(getattr(self.cfg, "brain", None), "reply_language", None) or "auto"
+            resolved = resolve_conversation_language(
+                pin, None, clean, conversation_language=self._conversation_language,
+            )
+            if resolved != "unknown":
+                self._conversation_language = resolved
+        lang = self._conversation_language or self.language
+        turn_key = (
+            f"mcp:{stamp}:{clean.casefold()}"
+            if stamp
+            else f"mcp:{len(turns)}:{clean.casefold()}"
+        )
+        # If the live caption observer already armed hang-up for this same
+        # utterance, stay in "waiting" without asking a second time.
+        if self._hangup.is_pending and user_asked_to_hang_up(clean):
+            decision = "waiting"
+        else:
+            decision = self._hangup.observe(clean, turn_key)
+        if decision in {"request", "waiting"}:
+            question = hangup_confirmation_question(lang)
+            if decision == "request":
+                if callable(self._on_ask_hangup):
+                    await self._on_ask_hangup(question)
+                self._hangup.arm(turn_key)
+                if callable(self._on_hangup_armed):
+                    self._on_hangup_armed(clean)
+            return {
+                "success": False,
+                "executed": False,
+                "confirmation_required": True,
+                "question": question,
+                "next_step": (
+                    f"Ask the person for confirmation in their language: {question} "
+                    "Wait for a separate explicit yes and then call end_call again. "
+                    "Do not disconnect or claim you hung up yet."
+                ),
+            }
+        if decision == "cancelled":
+            reply = hangup_cancelled_reply(lang)
+            if callable(self._on_cancel_hangup):
+                await self._on_cancel_hangup(reply)
+            return {
+                "success": False,
+                "executed": False,
+                "cancelled": True,
+                "error": "The person declined to hang up. Stay on the call.",
+                "reply": reply,
+            }
+        if decision != "confirmed":
+            log.info("Google call end_call refused: latest user turn holds no hang-up confirmation")
+            return {
+                "success": False,
+                "executed": False,
+                "error": "The person did not confirm hanging up. Stay on the call.",
+            }
+        if callable(self._on_confirm_hangup):
+            await self._on_confirm_hangup()
+        return {"success": True, "status": "closing_voice"}
 
     async def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not self.admitted:
             return {"success": False, "error": "The voice call is not active."}
         if name == _CONTEXT:
-            return {"success": True, "context": self.context, "language": self.language}
+            from dodaios.core.image_references import get_store
+
+            images = get_store().available("live:" + self.call_id)
+            return {"success": True, "context": self.context, "language": self.language,
+                    **({"available_images": images} if images else {})}
+        if name == _END_CALL:
+            return await self._invoke_end_call()
         if not self.bridge or not any(d["name"] == name for d in self.declarations):
             return {"success": False, "error": "This tool is unavailable in this call."}
-        with voice_tool_scope(self.call_id):
-            _, result = await self.bridge.execute_client_tool(
-                name, arguments, client_prompt=self._client_prompt(name),
+        from dodaios.core.voice_handoff import (
+            InflightVoiceWork,
+            mark_inflight_delivered,
+            record_post_hangup_result,
+            record_tool_executed,
+            track_inflight_work,
+        )
+
+        client_prompt, order_key = self._resolve_client_prompt(self._client_briefing(name))
+        call_id = self.call_id
+        work_id = f"google:{call_id}:{secrets.token_hex(6)}"
+
+        async def _run_tool() -> dict[str, Any]:
+            with voice_tool_scope(call_id, request=client_prompt):
+                _, tool_result = await self.bridge.execute_client_tool(
+                    name, arguments, client_prompt=client_prompt,
+                )
+            if tool_result.get("success"):
+                self.used.append((time.time_ns(), name))
+                if order_key is not None and self._is_consequential_call(name, arguments):
+                    self._fulfilled_orders.add(order_key)
+            record_tool_executed(
+                call_id,
+                name,
+                summary=client_prompt[:200],
+                succeeded=bool(tool_result.get("success")),
             )
-        if result.get("success"):
-            self.used.append((time.time_ns(), name))
+            if not self.admitted:
+                record_post_hangup_result(
+                    call_id,
+                    InflightVoiceWork(
+                        work_id=work_id,
+                        tool=name,
+                        summary=client_prompt[:200],
+                        request_text=client_prompt,
+                        language=self.language,
+                        settled=True,
+                        status="done" if tool_result.get("success") else "failed",
+                        result=tool_result,
+                        requires_followup=True,
+                    ),
+                )
+            return tool_result
+
+        task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
+            _run_tool(), name=f"google-voice-tool-{name[:24]}"
+        )
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
+        track_inflight_work(
+            call_id,
+            InflightVoiceWork(
+                work_id=work_id,
+                tool=name,
+                summary=client_prompt[:200],
+                request_text=client_prompt,
+                language=self.language,
+                future=task,
+                requires_followup=True,
+            ),
+        )
+        # Shield the running tool from an MCP HTTP disconnect when the user
+        # hangs up mid-execution so already-started work finishes cleanly.
+        result = await asyncio.shield(task)
+        if self.admitted:
+            mark_inflight_delivered(call_id, work_id)
         return result
 
     def _server(self) -> Any:
@@ -408,13 +642,22 @@ class GoogleVoiceTools:
                     description="Read this Dodaios call's identity and instructions.",
                     inputSchema={"type": "object", "properties": {}},
                     annotations=types.ToolAnnotations(readOnlyHint=True),
-                )
+                ),
+                types.Tool(
+                    name=_END_CALL,
+                    description=(
+                        "Request voice hang-up. Dodaios asks for confirmation first; call again "
+                        "only after a separate explicit yes to that question. Running background "
+                        "agents continue."
+                    ),
+                    inputSchema={"type": "object", "properties": {}},
+                ),
             ]
             tools.extend(types.Tool(name=d["name"], description=d["description"],
                                     inputSchema=d["parameters"],
                                     annotations=types.ToolAnnotations(
                                         readOnlyHint=self.bridge.allows_unprompted_read(d["name"])))
-                         for d in self.declarations if d["name"] != _CONTEXT)
+                         for d in self.declarations if d["name"] not in {_CONTEXT, _END_CALL})
             return tools
 
         @server.call_tool()
@@ -443,6 +686,11 @@ class GoogleVoiceTools:
     async def open(
         cls, cfg: Any, call_id: str, language: str, *, basis: str = "chosen",
         used: list[tuple[int, str]] | None = None,
+        hangup: HangupConfirmation | None = None,
+        on_ask_hangup: Any = None,
+        on_confirm_hangup: Any = None,
+        on_cancel_hangup: Any = None,
+        on_hangup_armed: Any = None,
     ) -> AsyncIterator[GoogleVoiceTools]:
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
@@ -452,9 +700,14 @@ class GoogleVoiceTools:
 
         bridge = RealtimeToolBridge.from_supervisor_gateway(
             language=language, compact=True, excluded_tool_names=CU_VEHICLE_TOOL_NAMES,
-            interactive_approval_ref=f"voice:{call_id}",
+            interactive_approval_ref=f"voice:{call_id}", session_id=f"voice:{call_id}",
         )
-        tools = cls(cfg, call_id, language, bridge, basis=basis, used=used)
+        tools = cls(
+            cfg, call_id, language, bridge, basis=basis, used=used,
+            hangup=hangup, on_ask_hangup=on_ask_hangup,
+            on_confirm_hangup=on_confirm_hangup, on_cancel_hangup=on_cancel_hangup,
+            on_hangup_armed=on_hangup_armed,
+        )
         tools._manager = StreamableHTTPSessionManager(
             app=tools._server(), json_response=True, stateless=True,
         )

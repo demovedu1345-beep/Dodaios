@@ -50,6 +50,7 @@ from dodaios.agent_chat.runner_cli.agy import (
 from dodaios.agent_chat.runner_cli.base import (
     _CLAUDE_CODE_RUNNERS,
     _REMOTE_PLANNING,
+    _TURN_SEATS,
     CLI_BINARIES,
     CliPlan,
     CliUnavailable,
@@ -207,18 +208,20 @@ def _note_lead_input(
     if record is None or record.session_id != session_id:
         return  # not a lead turn, or another chat's run started from inside one
     try:
-        record.planned(
-            lead_model_input(
-                runner=runner,
-                model=model,
-                effort=effort,
-                prompt=prompt,
-                identity=identity,
-                resume=resume,
-                tools="--mcp-config" in plan.argv,
-            ),
+        planned = lead_model_input(
+            runner=runner,
+            model=model,
+            effort=effort,
+            prompt=prompt,
+            identity=identity,
             resume=resume,
+            tools="--mcp-config" in plan.argv,
         )
+        # The lines under the message are the ones this CLI is handed.
+        from dodaios.memory.vault.attached import record_sent_prompt
+
+        record_sent_prompt(planned.system, planned.message, source="cli")
+        record.planned(planned, resume=resume)
     except Exception:  # noqa: BLE001 - the record is best effort, never the turn's problem
         log.debug("agent chat: lead turn input not recorded", exc_info=True)
 
@@ -300,19 +303,42 @@ async def _maybe_run_async_cloud_turn(
         return True, cloud_env, None
     from dodaios.agent_chat.runner_cli.cloud_runner import run_async_cloud_turn
 
-    status, err, sid = await run_async_cloud_turn(
+    cloud_effort = effort
+    if runner == "claude-cli" and handle.session.model:
+        from dodaios.agent_chat.catalog import claude_model_efforts
+
+        session_provider = str(getattr(handle.session, "provider", "") or "claude-api")
+        session_effort = str(getattr(handle.session, "effort", effort) or effort)
+        cloud_effort = effort_for_model(
+            session_provider,
+            session_effort,
+            claude_model_efforts(handle.session.model),
+        )
+    spend: dict[str, Any] = {}
+    result = await run_async_cloud_turn(
         handle,
         runner=runner,
         prompt=prompt,
         cwd=cwd,
         model=handle.session.model,
-        effort=effort,
+        effort=cloud_effort,
         resume=resume,
         cloud_env=cloud_env,
         cloud_repo=str(getattr(handle.session, "cloud_repo", "") or ""),
         cloud_branch=str(getattr(handle.session, "cloud_branch", "") or ""),
+        spend=spend,
     )
-    return True, cloud_env, _Outcome(status, err, {}, None, sid)
+    status, err, sid = result
+    raw_usage = spend.get("usage") or getattr(result, "usage", None) or {}
+    usage = {k: int(v) for k, v in raw_usage.items() if isinstance(v, int | float)}
+    cost = spend.get("cost_usd")
+    if cost is None:
+        cost = getattr(result, "cost_usd", None)
+    return (
+        True,
+        cloud_env,
+        _Outcome(status, err, usage, float(cost) if isinstance(cost, int | float) else None, sid),
+    )
 
 
 async def _run_cli_once(
@@ -513,44 +539,21 @@ async def _run_cli_once(
     if plan.proc is not None:
         proc = plan.proc
     elif placement is not None:
-        from dodaios.agent_chat.remote_cli import RemoteCliUnavailable, spawn
+        from dodaios.agent_chat.remote_cli_detached import spawn_remote_turn
 
-        prompt_files: dict[str, str] = {}
-        thread_folder = ""
-        if is_thread:
-            from dodaios.agent_chat import remote_thread_sync
-            from dodaios.agentic_ide import remote as ide_remote
-
-            # The thread's folder goes up first, mapped the way grid panes map it.
-            try:
-                moved = await remote_thread_sync.send_folder(handle, placement[0], cwd)
-            except ide_remote.MoveError as exc:
-                return _Outcome("error", str(exc), {}, None, None)
-            thread_folder = moved.remote_folder
-            await remote_thread_sync.emit_step(handle, "start", cli=CLI_BINARIES[runner][0])
-        if identity is not None and identity.path is not None:
-            try:
-                prompt_files[str(identity.path)] = await asyncio.to_thread(
-                    Path(identity.path).read_text, encoding="utf-8"
-                )
-            except OSError:
-                log.warning("agent chat: identity file unreadable for a remote turn")
-        try:
-            proc = await spawn(
-                placement[0],
-                agent_id=placement[1],
-                runner=runner,
-                binary=CLI_BINARIES[runner][0],
-                argv=plan.argv,
-                local_cwd=str(cwd),
-                env=plan.env,
-                system_prompt_files=prompt_files,
-                session_id=session.session_id,
-                tools_enabled=not is_thread and not getattr(handle, "tools_disabled", False),
-                remote_cwd_override=thread_folder,
-            )
-        except RemoteCliUnavailable as exc:
-            return _Outcome("error", str(exc), {}, None, None)
+        proc, moved, remote_err = await spawn_remote_turn(
+            handle,
+            placement=placement,
+            runner=runner,
+            binary=CLI_BINARIES[runner][0],
+            plan=plan,
+            cwd=cwd,
+            meta=_hosted_meta(handle, runner, plan, cwd, started_at),
+            is_thread=is_thread,
+            identity=identity,
+        )
+        if remote_err is not None:
+            return _Outcome("error", remote_err, {}, None, None)
     else:
         hosted = None
         if tree is None and plan.acp is None and _survives_restart(handle, identity):
@@ -632,6 +635,7 @@ def _hosted_meta(
         "vendor_session": plan.vendor_session,
         "discover": plan.discover is not None,
         "codex_home": plan.env.get("CODEX_HOME", ""),
+        "seats": dict(_TURN_SEATS.get() or {}),
         "cwd": str(cwd),
         "started_at": started_at,
     }
@@ -674,6 +678,10 @@ async def _spawn_child(
         if tree is not None:
             tree.close()
         _release_plan(plan)
+        if not await asyncio.to_thread(cwd.is_dir):
+            from dodaios.agent_chat.turn_errors import MISSING_WORKDIR
+
+            return _Outcome("error", MISSING_WORKDIR, {}, None, None)
         return _Outcome("error", f"Could not start {runner}: {exc}", {}, None, None)
     return proc
 

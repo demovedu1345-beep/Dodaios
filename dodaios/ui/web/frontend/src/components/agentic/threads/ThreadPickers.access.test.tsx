@@ -1,11 +1,20 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ComposerDraft, ProviderOption } from "@/store/agentChat";
 
-import { AccessPicker } from "./ThreadPickers";
+let AccessPicker: typeof import("./ThreadPickers").AccessPicker;
 
-vi.mock("@/i18n", () => ({ useT: () => (key: string) => key }));
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/i18n", () => ({ useT: () => (key: string) => key }));
+  ({ AccessPicker } = await import("./ThreadPickers"));
+});
+
+afterAll(() => {
+  vi.doUnmock("@/i18n");
+  vi.resetModules();
+});
 
 afterEach(cleanup);
 
@@ -96,5 +105,25 @@ describe("AccessPicker", () => {
     render(<AccessPicker provider={provider} draft={draft("default")} onPick={() => undefined} onPlan={() => undefined} />);
     fireEvent.click(screen.getByTestId("thread-access-picker"));
     expect(screen.getAllByRole("option").map((row) => row.getAttribute("data-value"))).toEqual(["default", "bypassPermissions"]);
+  });
+
+  it("hides on cloud targets only when cloud.supports_permission_mode is false", () => {
+    const cloudSupported = {
+      ...withPlan,
+      cloud: { label: "Claude Cloud", mode: "session", requires_env: false, supports_env: false, portal_url: "", supports_apply: true, supports_diff: false, supports_permission_mode: true },
+    } as unknown as ProviderOption;
+    const cloudUnsupported = {
+      ...withPlan,
+      cloud: { label: "Devin Cloud", mode: "session", requires_env: false, supports_env: false, portal_url: "", supports_apply: false, supports_diff: false, supports_permission_mode: false },
+    } as unknown as ProviderOption;
+    const cloudDraft = { permissionMode: "default", buildMode: "", computerId: "cloud" } as unknown as ComposerDraft;
+
+    const { rerender, container } = render(
+      <AccessPicker provider={cloudSupported} draft={cloudDraft} onPick={() => undefined} />,
+    );
+    expect(screen.getByTestId("thread-access-picker")).toBeTruthy();
+
+    rerender(<AccessPicker provider={cloudUnsupported} draft={cloudDraft} onPick={() => undefined} />);
+    expect(container.innerHTML).toBe("");
   });
 });

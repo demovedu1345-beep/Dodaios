@@ -29,6 +29,11 @@ ACTIVE_WRITER: Final = (
     "Another process is still writing to this conversation. "
     "Wait a moment or close it, then try again."
 )
+#: What the card says when a thread's working folder (e.g. a deleted worktree) no longer exists.
+MISSING_WORKDIR: Final = (
+    "This thread's working folder no longer exists. "
+    "Pick an existing folder or start a new thread."
+)
 
 #: The display name of each runner the person never sees by its id.
 _RUNNER_LABELS: Final[dict[str, str]] = {
@@ -103,9 +108,13 @@ CONTEXT_FULL: Final = "The conversation no longer fits this model's context wind
 _PROVIDER_DOWN: Final[dict[str, str]] = {
     "missing_key": "No API key is set for this model. Add one in Settings and send again.",
     "bad_key": "The API key for this model was rejected. Check it in Settings and send again.",
-    "account_blocked": "The provider account is blocked or out of credit. Send again once it is fixed.",
+    "account_blocked": (
+        "The provider account is blocked or out of credit. Send again once it is fixed."
+    ),
     "vision_unsupported": "This model cannot read images. Pick another model and send again.",
-    "invalid_model": "The selected model is not available at the provider. Pick another and send again.",
+    "invalid_model": (
+        "The selected model is not available at the provider. Pick another and send again."
+    ),
     "local_context": "The local model's context window is too small for this conversation.",
     "context_overflow": CONTEXT_FULL,
     "rate_limit": "The provider is rate limiting requests. Wait a moment and send again.",

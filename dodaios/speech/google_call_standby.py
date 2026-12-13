@@ -30,9 +30,9 @@ log = logging.getLogger(__name__)
 
 #: The first client is started this long after the voice pipeline runs: never
 #: on the way to the app being ready.
-FIRST_S = 20.0
+FIRST_S = 2.0
 #: After a call the next client is started this long after the last one left.
-AFTER_CALL_S = 3.0
+AFTER_CALL_S = 0.5
 #: How often the client held ready is compared with what a call would need now.
 CHECK_EVERY_S = 300.0
 #: A client held this long is replaced, whether or not it was used.
@@ -174,6 +174,29 @@ class ReadyClient:
         """Hand the client to the call ``call_id``: its tools act for that call."""
         self.harness.bind(call_id, used)
 
+    def bind_hangup(
+        self,
+        *,
+        hangup: Any,
+        on_ask_hangup: Any,
+        on_confirm_hangup: Any,
+        on_cancel_hangup: Any,
+        on_hangup_armed: Any,
+        language: str,
+    ) -> None:
+        """Attach this call's host-owned hang-up controller to the ready client's tools."""
+        if self.harness is not None and hasattr(self.harness, "bind"):
+            self.harness.bind(
+                self.harness.call_id,
+                self.harness.used,
+                hangup=hangup,
+                on_ask_hangup=on_ask_hangup,
+                on_confirm_hangup=on_confirm_hangup,
+                on_cancel_hangup=on_cancel_hangup,
+                on_hangup_armed=on_hangup_armed,
+                language=language,
+            )
+
     async def close(self, record: Callable[[tuple[Any, ...]], None] | None = None) -> None:
         try:
             if self.client is not None:
@@ -199,6 +222,7 @@ class Standby:
         self._candidate: ReadyClient | None = None
         self._keeper: asyncio.Task[None] | None = None
         self._nudge = asyncio.Event()
+        self._immediate = False
         self._closing: set[asyncio.Task[None]] = set()
         #: A call runs: no client is made beside it.
         self.in_call = False
@@ -215,6 +239,22 @@ class Standby:
     def after_call(self) -> None:
         """A call is over: make the next client ready soon."""
         self.in_call = False
+        self._nudge.set()
+
+    def nudge(self, *, immediate: bool = False) -> None:
+        """Wake the standby keeper after a provider switch, option save, or warm kick."""
+        if immediate:
+            self._immediate = True
+        keeper = self._keeper
+        if keeper is None or keeper.done():
+            return
+        try:
+            loop = keeper.get_loop()
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(self._nudge.set)
+                return
+        except RuntimeError:  # keeper loop closed or unavailable; set event directly
+            pass
         self._nudge.set()
 
     async def take(self, terms: Terms) -> ReadyClient | None:
@@ -265,7 +305,9 @@ class Standby:
             try:
                 await asyncio.wait_for(self._nudge.wait(), delay)
                 self._nudge.clear()
-                await asyncio.sleep(AFTER_CALL_S)
+                immediate, self._immediate = self._immediate, False
+                if not immediate:
+                    await asyncio.sleep(AFTER_CALL_S)
             except TimeoutError:  # the regular look, nobody nudged
                 pass
             delay = CHECK_EVERY_S

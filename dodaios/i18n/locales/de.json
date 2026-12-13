@@ -345,6 +345,7 @@
         "open_app_launched": "Gestartet: {app}",
         "open_app_launched_raised": "Gestartet und nach vorn geholt: {app}",
         "open_app_not_found": "Anwendung '{app}' nicht gefunden.",
+        "open_app_chrome_profile_picker": "Die Chrome-Profilauswahl ist geöffnet; wähle ein Profil aus oder gib einen Profilnamen an.",
         "cu_not_wired": "Die Bildschirmsteuerung ist auf diesem Rechner aus. Schalte sie in der Konfiguration mit computer_use.enabled ein und starte mich einmal neu.",
         "cu_dispatch_ack": "Mach ich. Ich erledige das direkt am Bildschirm und sage Bescheid, sobald es fertig ist.",
         "cu_awaiting_elevation": "Das verlangt gerade Administrator-Rechte. Bitte bestätige die Sicherheitsabfrage einmal, dann mache ich weiter.",
@@ -534,6 +535,15 @@
     }
   },
   "clis": {
+    "cloud": {
+      "no_output": "Die Cloud-Anfrage wurde ohne Antwort oder Dateiänderungen abgeschlossen.",
+      "unavailable": "Dodaios konnte die letzte Antwort nicht abrufen. Öffne den Cloud-Auftrag und prüfe seinen Status und das verwendete Konto.",
+      "busy": "Die vorherige Cloud-Anfrage läuft noch. Warte auf ihren Abschluss, bevor du die nächste Nachricht sendest.",
+      "unconfirmed": "Der Cloud-Dienst hat den Empfang nicht bestätigt. Prüfe den Auftrag beim Anbieter, bevor du die Nachricht erneut sendest.",
+      "stopped_waiting": "Dodaios wartet nicht mehr auf die Antwort. Der Auftrag kann in der Cloud weiterlaufen.",
+      "check_progress": "Das Ergebnis ist noch nicht verfügbar. Öffne den Cloud-Auftrag oder aktualisiere seinen Status.",
+      "failed": "Die Cloud-Anfrage ist fehlgeschlagen."
+    },
     "capability": {
       "refusal_hints": {
         "installed": " Die {name} ist installiert, aber noch nicht verbunden — sag Bescheid, dann richten wir das ein.",
@@ -668,7 +678,7 @@
       "local_review": "Die Änderung wartet auf dem lokalen Branch {branch} auf deine Durchsicht.",
       "pull_opened": "Pull Request #{number} eröffnet.",
       "pull_adopted": "Der Agent hat Pull Request #{number} selbst eröffnet; übernommen.",
-      "pull_held": "Pull Request als Entwurf gehalten und Auto-Merge abgeschaltet, damit nichts ungesehen gemergt wird.",
+      "pull_held": "Auto-Merge am offenen Pull Request abgeschaltet, damit nichts ungesehen gemergt wird.",
       "ci_failed": "Prüfungen am Pull Request sind fehlgeschlagen ({checks}); zurück an den Agenten.",
       "merge_refused": "Nicht gemergt: {reason}",
       "merged": "Unverändert gemergt.",
@@ -700,6 +710,74 @@
     "note": {
       "refused": "Noch nicht gemergt. Der Grund steht im Journal dieses Laufs.",
       "waits_for_checks": "Freigegeben. Es wird gemergt, sobald die Prüfungen bestanden sind."
+    }
+  },
+  "proactive": {
+    "open_day_planner": {
+      "title": "Dein Kalender ist heute frei",
+      "body": "Heute sind nur {busy_minutes} Min. verplant, mit einem {free_hours}-Stunden-Zeitfenster, {unread_count} ungelesenen Nachrichten und {open_items_count} offenen Punkten. Soll ich in deinen E-Mails nach Plänen suchen oder einen Fokusplan vorschlagen?"
+    },
+    "imminent_meeting_prep_gap": {
+      "title": "Vorbereitung vor {title}",
+      "body": "{title} beginnt in {minutes_until} Min. – es gibt {unread_count} ungelesene Nachrichten von Teilnehmenden und {open_items_count} offene Punkte dazu. Möchtest du ein kurzes Briefing?"
+    },
+    "commitment_calendar_missing": {
+      "title": "Fehlt im Kalender: {title}",
+      "body": "{title} ist für {when} geplant, steht aber noch nicht in deinem Kalender. Soll ich einen Kalendereintrag entwerfen?"
+    },
+    "commitment_calendar_clash": {
+      "title": "Terminkonflikt mit {title}",
+      "body": "{title} ({when}) überschneidet sich mit {clash_title} in deinem Kalender. Soll ich die Details prüfen oder beim Auflösen helfen?"
+    },
+    "unanswered_thread": {
+      "title": "Wartet auf deine Antwort: {sender}",
+      "body": "{sender} hat vor {age_hours} Std. in „{subject}“ eine direkte Frage gestellt und noch keine Antwort erhalten. Soll ich eine kurze Antwort entwerfen?"
+    },
+    "stalled_goal": {
+      "title": "Ziel vor Frist gefährdet: {title}",
+      "body": "{title} ist in {days_left} Tag(en) fällig und kam zuletzt nicht voran (Kalenderauslastung {load_pct}%). Möchtest du Fokuszeit reservieren oder einen kleinen ersten Schritt festlegen?"
+    },
+    "schedule_clash": {
+      "title": "Doppelbelegung: {first_title} und {second_title}",
+      "body": "{first_title} und {second_title} überschneiden sich um {overlap_minutes} Min. Soll ich Ausweichtermine suchen oder eine kurze Nachricht zum Verschieben entwerfen?"
+    },
+    "schedule_overload": {
+      "title": "Voller Terminplan am {day}",
+      "body": "Am {day} stehen {total_hours} Std. Termine an, davon {contiguous_hours} Std. am Stück. Soll ich eine Pufferzeit einplanen oder prüfen, was verschoben werden kann?"
+    },
+    "dev_ci_blocker": {
+      "title": "Blockierter Arbeitsstrang: {title}",
+      "body": "Bei {title} blockieren fehlgeschlagene Prüfungen oder Konflikte den Fortschritt. Soll ich die Fehlerursache analysieren oder einen Behebungsplan entwerfen?"
+    },
+    "dev_review_waiting": {
+      "title": "Review steht aus: {title}",
+      "body": "{title} wartet seit {wait_hours} Std. auf ein Review. Möchtest du eine kurze Zusammenfassung der Änderungen und offenen Kommentare?"
+    },
+    "option": {
+      "find_plans_in_emails": "E-Mails nach Plänen durchsuchen",
+      "build_day_plan": "Tagesplan erstellen",
+      "block_focus_time": "Fokuszeit blocken",
+      "build_prep_brief": "Briefing erstellen",
+      "summarize_attendee_context": "Kontext zu Teilnehmenden zusammenfassen",
+      "draft_talking_points": "Stichpunkte entwerfen",
+      "resolve_calendar_clash": "Terminkonflikt lösen",
+      "draft_calendar_event": "Kalendereintrag entwerfen",
+      "inspect_source_email": "Quellnachricht prüfen",
+      "draft_concise_reply": "Kurze Antwort entwerfen",
+      "summarize_thread_questions": "Offene Fragen zusammenfassen",
+      "remind_tomorrow_morning": "Morgen früh erinnern",
+      "reserve_focus_slot": "Fokuszeit reservieren",
+      "break_into_first_step": "In einen ersten Schritt zerlegen",
+      "draft_blocker_nudge": "Kurze Rückfrage entwerfen",
+      "find_alternative_slots": "Ausweichtermine suchen",
+      "draft_reschedule_note": "Nachricht zum Verschieben entwerfen",
+      "add_buffer_block": "Pufferzeit einplanen",
+      "diagnose_ci_failure": "CI-Fehler analysieren",
+      "summarize_pr_review": "PR-Review zusammenfassen",
+      "draft_fix_plan": "Behebungsplan entwerfen"
+    },
+    "digest": {
+      "header": "Stille Hintergrundnotizen seit dem letzten Briefing"
     }
   }
 }

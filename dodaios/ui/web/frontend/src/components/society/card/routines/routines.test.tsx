@@ -4,33 +4,57 @@
  * webhook card's masked key and header line.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ReactNode } from "react";
 import en from "@/i18n/locales/society/en.json";
 import type { TaskStep } from "@/lib/tasksApi";
+import type { LiveRoutine } from "../../cardData";
+import type { RoutineRunRow } from "./routinesApi";
 
 const seed = vi.fn(async (_agent: unknown, _text: string) => {});
-vi.mock("./editThroughChat", () => ({ seedAgentComposer: (agent: unknown, text: string) => seed(agent, text) }));
-vi.mock("@/components/agentchat/AgentTimeline", () => ({ AgentTimeline: () => null }));
-vi.mock("@/i18n", () => ({
-  useLocaleChunk: () => true,
-  useUiLanguage: () => "en",
-  useI18nStore: { getState: () => ({ ui: "en" }) },
-  useT: () => (key: string) => key.split(".").reduce<unknown>((value, part) => (value as Record<string, unknown>)?.[part], en) as string ?? key,
-}));
 
-import { AgentRoutinesList } from "../AgentRoutinesList";
-import { AgentRoutineDetail } from "../AgentRoutineDetail";
-import { WebhookConnection } from "../WebhookConnection";
-import { mergeRunDetails, routineRuns } from "./runs";
-import { resetSeenThrottle, type RoutineRunRow } from "./routinesApi";
-import type { LiveRoutine } from "../../cardData";
+let AgentRoutinesList: typeof import("../AgentRoutinesList").AgentRoutinesList;
+let AgentRoutineDetail: typeof import("../AgentRoutineDetail").AgentRoutineDetail;
+let WebhookConnection: typeof import("../WebhookConnection").WebhookConnection;
+let mergeRunDetails: typeof import("./runs").mergeRunDetails;
+let routineRuns: typeof import("./runs").routineRuns;
+let resetSeenThrottle: typeof import("./routinesApi").resetSeenThrottle;
+let runReason: typeof import("./RunHistory").runReason;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("./editThroughChat", () => ({ seedAgentComposer: (agent: unknown, text: string) => seed(agent, text) }));
+  vi.doMock("@/components/agentchat/AgentTimeline", () => ({ AgentTimeline: () => null }));
+  vi.doMock("@/i18n", () => ({
+    useLocaleChunk: () => true,
+    useUiLanguage: () => "en",
+    useI18nStore: { getState: () => ({ ui: "en" }) },
+    useT: () => (key: string) => key.split(".").reduce<unknown>((value, part) => (value as Record<string, unknown>)?.[part], en) as string ?? key,
+  }));
+  ({ AgentRoutinesList } = await import("../AgentRoutinesList"));
+  ({ AgentRoutineDetail } = await import("../AgentRoutineDetail"));
+  ({ WebhookConnection } = await import("../WebhookConnection"));
+  ({ mergeRunDetails, routineRuns } = await import("./runs"));
+  ({ resetSeenThrottle } = await import("./routinesApi"));
+  ({ runReason } = await import("./RunHistory"));
+});
+
+afterAll(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  vi.doUnmock("./editThroughChat");
+  vi.doUnmock("@/components/agentchat/AgentTimeline");
+  vi.doUnmock("@/i18n");
+  vi.resetModules();
+});
 
 const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response;
 
+const clients: QueryClient[] = [];
+
 function wrap(node: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchInterval: false } } });
+  clients.push(client);
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
 
@@ -44,8 +68,37 @@ function runRow(overrides: Partial<RoutineRunRow>): RoutineRunRow {
 }
 
 let fetchMock: ReturnType<typeof vi.fn>;
-beforeEach(() => { resetSeenThrottle(); seed.mockClear(); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const pendingTimeouts = new Set<number>();
+
+beforeEach(() => {
+  resetSeenThrottle();
+  seed.mockClear();
+  const desc = Object.getOwnPropertyDescriptor(window, "location");
+  if ((!window.location?.origin || window.location.origin === "null") && (!desc || desc.configurable)) {
+    vi.stubGlobal("location", new URL("http://localhost:3000/"));
+  }
+});
+
+afterEach(async () => {
+  for (const client of clients) {
+    await client.cancelQueries();
+  }
+  cleanup();
+  for (const client of clients) {
+    client.clear();
+  }
+  clients.length = 0;
+  for (const id of pendingTimeouts) {
+    window.clearTimeout(id);
+  }
+  pendingTimeouts.clear();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("routine list", () => {
   function mountList(activity: unknown) {
@@ -162,8 +215,7 @@ describe("run model", () => {
     expect(merged[0]).toMatchObject({ costUsd: 0.5, summary: "From the chat", durationMs: 1500, origin: "automatic" });
   });
 
-  test("an away-parked skip reads in plain words", async () => {
-    const { runReason } = await import("./RunHistory");
+  test("an away-parked skip reads in plain words", () => {
     const t = (key: string) => key;
     expect(runReason(t, { id: "x", taskId: "r1", timestamp: 0, status: "skipped", text: "", origin: "automatic", skipCode: "away_parked" }))
       .toBe("society.agent_routines.runs.skip_away");
@@ -172,6 +224,12 @@ describe("run model", () => {
 
 describe("webhook card", () => {
   test("the key and header stay masked until revealed, and copy takes the full line", async () => {
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, "setTimeout").mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      const id = nativeSetTimeout(fn, delay, ...args);
+      pendingTimeouts.add(id);
+      return id;
+    }) as typeof window.setTimeout);
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ path: "/api/tasks/hooks/r1", token: "tok-123" }), { status: 200 })));

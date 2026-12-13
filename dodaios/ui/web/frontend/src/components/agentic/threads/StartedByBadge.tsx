@@ -1,3 +1,4 @@
+import { Cloud } from "lucide-react";
 import { JARVIS_LOGO_PATH } from "@/components/brand/dodaiosLogoPath";
 import { useT } from "@/i18n";
 
@@ -17,5 +18,20 @@ export function StartedByBadge({ startedBy, testId }: { startedBy: string; testI
     <svg aria-hidden viewBox="0 0 256 256" className="h-[8px] w-[8px] text-background">
       <path d={JARVIS_LOGO_PATH} fillRule="evenodd" fill="currentColor" />
     </svg>
+  </span>;
+}
+
+/**
+ * The cloud mark at the right end of a thread row, beside its pull request and
+ * worktree marks: this thread runs in its provider's cloud (Claude Cloud, Codex
+ * Cloud, Devin Cloud), not on this computer. A plain outline in the row's muted
+ * colour, so it reads like the other marks there.
+ */
+export function CloudMark({ testId }: { testId?: string }) {
+  const t = useT();
+  const label = t("ide_threads.runs_in_cloud");
+  return <span role="img" aria-label={label} title={label} data-testid={testId}
+    className="flex shrink-0 items-center">
+    <Cloud aria-hidden className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
   </span>;
 }

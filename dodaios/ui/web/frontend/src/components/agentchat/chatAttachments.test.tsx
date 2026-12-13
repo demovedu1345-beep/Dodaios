@@ -1,5 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+afterEach(cleanup);
+beforeAll(() => {
+  vi.doUnmock("@/i18n");
+  vi.resetModules();
+});
+afterAll(() => {
+  vi.resetModules();
+});
 
 import { AgentComposer } from "@/components/agentchat/AgentComposer";
 import { AgentChatStoreProvider } from "@/components/agentchat/AgentChatStoreContext";
@@ -142,6 +151,10 @@ describe("chat composer attachments", () => {
     forgetHeldFiles(useAgentChatStore);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  afterAll(() => {
+    useAgentChatStore.setState({ catalog: null, connections: [] });
   });
 
   it("takes a pasted image and shows it without a read receipt", async () => {

@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 
 import pytest
+from fastapi.routing import iter_route_contexts
 
 from dodaios.core.bus import EventBus
 from dodaios.core.config import JarvisConfig
@@ -59,14 +60,15 @@ EXPECTED_BOOT_ORDER = [
     "_init_channel_stack",
 ]
 
-EXPECTED_ROUTE_COUNT = 133
-EXPECTED_ROUTE_DIGEST = "0a3b51b0898a8eed926db13e434deb31849447b2c601b0cd79f313a7c430bdbd"
+# Snapshot the effective endpoints, including routes inside lazy included routers.
+EXPECTED_ROUTE_COUNT = 1390
+EXPECTED_ROUTE_DIGEST = "f590ddd20e6299c2532f0fd01860527d2d8e3f3a0b78329ac14264b3ca54c8fa"
 
 
 def _mounted(server: WebServer) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
-    for route in server.app.routes:
-        if type(route).__name__ == "Mount":  # present only when a UI build exists
+    for route in iter_route_contexts(server.app.routes):
+        if type(route.original_route).__name__ == "Mount":  # present only when a UI build exists
             continue
         methods = ",".join(sorted(getattr(route, "methods", None) or ())) or "-"
         out.append((methods, getattr(route, "path", getattr(route, "name", "?"))))
@@ -76,6 +78,7 @@ def _mounted(server: WebServer) -> list[tuple[str, str]]:
 def test_routes_are_mounted_in_the_recorded_order() -> None:
     server = WebServer(JarvisConfig(), bus=EventBus())
     mounted = _mounted(server)
+    assert all(path != "?" for _, path in mounted)
     digest = hashlib.sha256("\n".join(f"{m} {p}" for m, p in mounted).encode()).hexdigest()
     assert len(mounted) == EXPECTED_ROUTE_COUNT
     assert digest == EXPECTED_ROUTE_DIGEST

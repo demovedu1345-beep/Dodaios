@@ -490,3 +490,138 @@ async def test_a_real_decline_still_starts_nothing():
 
     assert result["success"] is False
     assert executor.execute_calls == []
+
+
+@pytest.mark.asyncio
+async def test_google_voice_tools_bridge_preserves_voice_catalog_approval_ref_and_account_scope(
+    tmp_path, monkeypatch, wire_gateway
+):
+    """GoogleVoiceTools passes ``interactive_approval_ref='voice:<call_id>'``:
+    it exposes ``voice_catalog()``, keeps ``approval_surface='interactive'`` and
+    empty ``user_utterance`` at the executor, and preserves voice account/Chrome
+    Profile 20 context across initial construction and ``approve_for`` handover.
+    """
+    from dodaios.accounts import (
+        APPROVED_ACCOUNT_EMAILS,
+        AccountRegistry,
+        remember_session_account,
+    )
+    from dodaios.live import google_access
+
+    monkeypatch.setattr("dodaios.core.config.DATA_DIR", tmp_path)
+    acct = APPROVED_ACCOUNT_EMAILS[4]
+    reg = AccountRegistry(tmp_path / "accounts" / "registry.json")
+    reg.bind_chrome_profile(acct, profile_dir="Profile 20", profile_name="Visuals")
+    google_access.bind_voice_account(acct, session_id="voice:gvt-20", registry=reg)
+
+    executor = FakeExecutor()
+    manager = SimpleNamespace(
+        _tools={"search_web": FakeTool("search_web")},
+        _tool_executor=executor,
+        _config=SimpleNamespace(computer_use=SimpleNamespace(enabled=False)),
+    )
+    wire_gateway(manager)
+
+    try:
+        bridge = RealtimeToolBridge.from_supervisor_gateway(
+            language="en",
+            compact=True,
+            interactive_approval_ref="voice:standby-1",
+            session_id="voice:standby-1",
+        )
+        assert bridge is not None
+        declared = {d["name"] for d in bridge.declarations}
+        assert {"open_app", "delegate", "search_web", "remember"} <= declared
+
+        bridge.approve_for("voice:gvt-20")
+        _name, res = await bridge.execute_client_tool(
+            "open_app",
+            {"app_name": "Calculator"},
+            client_prompt="Open Calculator",
+        )
+        assert res["success"] is True, res
+        kwargs = executor.execute_calls[0][2]
+        assert kwargs["user_utterance"] == ""
+        snap = kwargs["config_snapshot"]
+        assert snap["approval_surface"] == "interactive"
+        assert snap["approval_ref"] == "voice:gvt-20"
+        assert snap["account_email"] == acct
+        assert snap["chrome_profile_dir"] == "Profile 20"
+    finally:
+        remember_session_account("voice:gvt-20", None)
+
+
+@pytest.mark.asyncio
+async def test_execute_batch_runs_independent_tools_concurrently():
+    class ConcurrentExecutor(FakeExecutor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.running = 0
+            self.peak = 0
+
+        async def execute(self, tool, arguments, **kwargs):
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            try:
+                await asyncio.sleep(0.05)
+                return await super().execute(tool, arguments, **kwargs)
+            finally:
+                self.running -= 1
+
+    import asyncio
+
+    t1 = FakeTool("search_web")
+    t1.risk_tier = "safe"
+    t2 = FakeTool("media_control")
+    t2.risk_tier = "monitor"
+    executor = ConcurrentExecutor()
+    bridge = RealtimeToolBridge(
+        tools={"search_web": t1, "media_control": t2}, executor=executor, language="en"
+    )
+    await bridge.handle_user_transcript("Search news and pause music")
+
+    results = await bridge.execute_batch([
+        ("search_web", {"app_name": "news"}, None),
+        ("media_control", {"app_name": "pause"}, None),
+    ])
+
+    assert executor.peak == 2
+    assert [name for name, _res in results] == ["search_web", "media_control"]
+    assert all(res["success"] for _name, res in results)
+
+
+@pytest.mark.asyncio
+async def test_ask_tier_tools_preserve_confirmation_serialization():
+    import asyncio
+
+    class SlowConfirmExecutor(FakeExecutor):
+        def __init__(self) -> None:
+            super().__init__(confirmation_required=True)
+            self.running = 0
+            self.peak = 0
+
+        async def execute(self, tool, arguments, **kwargs):
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            try:
+                await asyncio.sleep(0.03)
+                return await super().execute(tool, arguments, **kwargs)
+            finally:
+                self.running -= 1
+
+    executor = SlowConfirmExecutor()
+    bridge = RealtimeToolBridge(
+        tools={"open_app": FakeTool("open_app"), "run_shell": FakeTool("run_shell")},
+        executor=executor,
+        language="en",
+    )
+    await bridge.handle_user_transcript("Open app and run command")
+
+    results = await bridge.execute_batch([
+        ("open_app", {"app_name": "Notepad"}, None),
+        ("run_shell", {"app_name": "echo hi"}, None),
+    ])
+
+    assert executor.peak == 1
+    assert [name for name, _res in results] == ["open_app", "run_shell"]
+    assert all(res["confirmation_required"] is True for _name, res in results)

@@ -40,7 +40,7 @@ from dodaios.core import config as cfg
 from dodaios.core.ollama_endpoint import normalize_server_root
 from dodaios.core.protocols import BrainDelta, BrainRequest
 
-from ._openai_base import stream_complete
+from ._openai_base import openai_timeout, stream_complete
 
 log = logging.getLogger(__name__)
 
@@ -90,10 +90,31 @@ class LocalOpenAIBrain:
         self._client: Any = None
         self._server_root: str | None = None
         self._credential: str | None = None
+        self._refresh_model_capabilities()
+
+    def _refresh_model_capabilities(self) -> None:
+        """Refresh vision, tool, and context-window metadata for ``self._model``."""
+        if not self._model:
+            self.supports_vision = False
+            return
         self.supports_vision = _declared_vision_support(self._model)
+        try:
+            from dodaios.brain.model_catalog import (  # noqa: PLC0415 — lazy (AP-26)
+                model_capabilities,
+                model_context_length,
+            )
+
+            caps = model_capabilities("local-openai", self._model)
+            if caps and caps.get("tools") is not None:
+                self.supports_tools = bool(caps["tools"])
+            cached = model_context_length("local-openai", self._model)
+            if cached:
+                self.context_window = cached
+        except Exception:  # broad-except: a probe must never break construction
+            log.debug("local-openai: tool/context capability probe failed", exc_info=True)
         # Tool fitting happens before complete(): publish the window this
         # model was last seen running with, so the budget is the real one.
-        seen = local_context.known_window_for_model(self.name, self._model) if self._model else None
+        seen = local_context.known_window_for_model(self.name, self._model)
         if seen:
             self.context_window = seen
 
@@ -124,7 +145,7 @@ class LocalOpenAIBrain:
             self._client = AsyncOpenAI(
                 api_key=self._credential or "local",
                 base_url=f"{root}/v1",
-                timeout=CLIENT_TIMEOUT,
+                timeout=openai_timeout(CLIENT_TIMEOUT),
             )
         return self._client
 
@@ -154,6 +175,7 @@ class LocalOpenAIBrain:
                 "load a model in the server, or set one explicitly on the card."
             )
         self._model = names[0]
+        self._refresh_model_capabilities()
         log.info("local-openai: no model configured — using first served: %s", self._model)
         return self._model
 

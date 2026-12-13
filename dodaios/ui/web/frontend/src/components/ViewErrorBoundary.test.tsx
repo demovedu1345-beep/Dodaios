@@ -8,17 +8,26 @@
  * existed. These tests pin the two halves of telling those apart: what the
  * user is shown, and what the button does.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-import { ViewErrorBoundary } from "./ViewErrorBoundary";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const reloadWhenServable = vi.fn();
 
-vi.mock("@/lib/safeReload", () => ({
-  reloadWhenServable: (...args: unknown[]) => reloadWhenServable(...args),
-  browserSafeReloadDeps: () => ({}),
-}));
+let ViewErrorBoundary: typeof import("./ViewErrorBoundary").ViewErrorBoundary;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/lib/safeReload", () => ({
+    reloadWhenServable: (...args: unknown[]) => reloadWhenServable(...args),
+    browserSafeReloadDeps: () => ({}),
+  }));
+  ({ ViewErrorBoundary } = await import("./ViewErrorBoundary"));
+});
+
+afterAll(() => {
+  vi.doUnmock("@/lib/safeReload");
+  vi.resetModules();
+});
 
 function Boom({ message }: { message: string }): JSX.Element {
   throw new Error(message);
@@ -42,6 +51,7 @@ function renderCrash(message: string) {
 }
 
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
   reloadWhenServable.mockClear();
 });

@@ -645,6 +645,46 @@ describe("work handed to a coding thread", () => {
   });
 });
 
+describe("memories used", () => {
+  it("keeps the lines that were sent on the message, including none, and survives a replay", () => {
+    const events = [
+      ev("user_message", { text: "When is Lea's birthday?" }),
+      ev("turn_started", { turn_id: "t1" }),
+      ev("memories_used", { turn_id: "t1", lines: ["- Lea's birthday is on 14 March."] }),
+      ev("user_message", { text: "And the hike?" }),
+      ev("turn_started", { turn_id: "t2" }),
+      ev("memories_used", { turn_id: "t2", lines: [] }),
+    ];
+    const live = events.reduce(reduceEvent, EMPTY_TIMELINE);
+    const replay = reduceEvents(EMPTY_TIMELINE, events);
+    expect(live).toEqual(replay);
+    expect(live.items.filter((item) => item.type === "user")).toMatchObject([
+      { text: "When is Lea's birthday?", memories: ["- Lea's birthday is on 14 March."] },
+      { text: "And the hike?", memories: [] },
+    ]);
+  });
+
+  it("leaves a message with no record untouched", () => {
+    const timeline = reduceEvents(EMPTY_TIMELINE, [ev("user_message", { text: "hello" })]);
+    expect(timeline.items[0]).not.toHaveProperty("memories");
+  });
+
+  it("does not attach a turn's lines to an earlier message", () => {
+    const timeline = reduceEvents(EMPTY_TIMELINE, [
+      ev("user_message", { text: "first" }),
+      ev("turn_started", { turn_id: "t1" }),
+      ev("memories_used", { turn_id: "t1", lines: ["- first fact"] }),
+      ev("user_message", { text: "second" }),
+      ev("turn_started", { turn_id: "t2" }),
+      ev("memories_used", { turn_id: "t2", lines: ["- second fact"] }),
+    ]);
+    expect(timeline.items.filter((item) => item.type === "user")).toMatchObject([
+      { text: "first", memories: ["- first fact"] },
+      { text: "second", memories: ["- second fact"] },
+    ]);
+  });
+});
+
 describe("context window", () => {
   it("keeps the newest reading of the main agent, live and stored", () => {
     const tl = reduceEvents(EMPTY_TIMELINE, [
@@ -668,3 +708,38 @@ describe("context window", () => {
     expect(same.context).toEqual(tl.context);
   });
 });
+
+describe("turn_resumed", () => {
+  it("reopens a previously failed turn so recovered cloud traces and final result settle cleanly", () => {
+    const restarted = reduceEvents(EMPTY_TIMELINE, [
+      ev("turn_started", { turn_id: "t_cloud" }),
+      ev("turn_finished", {
+        turn_id: "t_cloud",
+        status: "error",
+        duration_ms: 120_000,
+        error: "The app restarted while this turn was running. Send it again.",
+      }),
+    ]);
+    expect(runningTurn(restarted)).toBeNull();
+    expect((restarted.items[0] as TurnItem).status).toBe("error");
+
+    const resumed = reduceEvents(restarted, [
+      ev("turn_resumed", { turn_id: "t_cloud" }, false),
+      ev("reasoning", { turn_id: "t_cloud", message_id: "m1", text: "Cloud reasoning trace", duration_ms: 4_000 }),
+      ev("assistant_text", { turn_id: "t_cloud", message_id: "m1", text: "Done in cloud" }),
+    ]);
+    expect(runningTurn(resumed)?.id).toBe("t_cloud");
+    expect((resumed.items[0] as TurnItem).error).toBeNull();
+
+    const done = reduceEvent(
+      resumed,
+      ev("turn_finished", { turn_id: "t_cloud", status: "done", duration_ms: 180_000, cost_usd: 0.25 }),
+    );
+    const turn = done.items[0] as TurnItem;
+    expect(turn.status).toBe("done");
+    expect(turn.error).toBeNull();
+    expect(turn.costUsd).toBe(0.25);
+    expect(turn.blocks.some((b) => b.kind === "reasoning" && b.text === "Cloud reasoning trace")).toBe(true);
+  });
+});
+

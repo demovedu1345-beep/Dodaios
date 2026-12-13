@@ -18,6 +18,7 @@ import {
 import { useEventStore } from "@/store/events";
 import { useHomeStore } from "@/store/home";
 import { useAgentChatStore } from "@/store/agentChat";
+import { resetFocusReporterForTests } from "@/components/society/attention/attentionBus";
 import { useIdeThreadsStore } from "@/store/ideThreads";
 import { SPEAKER_MUTE_EVENT } from "@/lib/speakerMute";
 
@@ -100,15 +101,10 @@ function Harness() {
 }
 
 describe("useWebSocket VoiceBootStatus handling", () => {
-  const OriginalWS = globalThis.WebSocket;
-
   beforeEach(() => {
-    (globalThis as unknown as { WebSocket: typeof MockWebSocket }).WebSocket =
-      MockWebSocket;
-    (window as unknown as { location: unknown }).location = {
-      protocol: "http:",
-      host: "localhost:5173",
-    };
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("location", new URL("http://localhost:5173/"));
     useEventStore.setState({ voiceReady: false, toasts: [] });
     useEventStore.getState().resetDictation();
     useEventStore.setState({ activeSection: "chats" });
@@ -120,8 +116,10 @@ describe("useWebSocket VoiceBootStatus handling", () => {
 
   afterEach(() => {
     cleanup();
-    (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket =
-      OriginalWS;
+    useAgentChatStore.getState().disconnect();
+    resetFocusReporterForTests();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     MockWebSocket.last = null;
   });
 
@@ -514,6 +512,93 @@ describe("useWebSocket VoiceBootStatus handling", () => {
     }
   });
 
+  /** The answers this window gave about routed dictations, in order. */
+  function deliveryAnswers(): unknown[] {
+    return MockWebSocket.last!.send.mock.calls
+      .map(([frame]) => JSON.parse(String(frame)) as { action?: string; payload?: unknown })
+      .filter((frame) => frame.action === "dictation_delivery")
+      .map((frame) => frame.payload);
+  }
+
+  it("answers that it does not have the keyboard, so the backend can paste elsewhere", async () => {
+    render(<Harness />);
+    await Promise.resolve();
+    // jsdom's document is not focused: this window is in the background.
+    MockWebSocket.last!.deliver(
+      envelope("DictationTranscript", {
+        text: "Ship it today.",
+        is_final: true,
+        target: "chat",
+        delivery_id: "d-1",
+      }),
+    );
+    expect(deliveryAnswers()).toEqual([{ id: "d-1", result: "inactive" }]);
+  });
+
+  it("answers where a routed dictation went in the focused window", async () => {
+    const background = bringToForeground();
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    try {
+      render(<Harness />);
+      await Promise.resolve();
+      field.focus();
+      MockWebSocket.last!.deliver(
+        envelope("DictationTranscript", {
+          text: "Ship it today.",
+          is_final: true,
+          target: "chat",
+          delivery_id: "d-2",
+        }),
+      );
+      expect(field.value).toBe("Ship it today.");
+
+      // No field has the keyboard and no composer is on screen.
+      field.blur();
+      MockWebSocket.last!.deliver(
+        envelope("DictationTranscript", {
+          text: "Nowhere to go.",
+          is_final: true,
+          target: "chat",
+          delivery_id: "d-3",
+        }),
+      );
+
+      // A composer on screen takes what no field took.
+      field.setAttribute("data-jarvis-chat-input", "");
+      MockWebSocket.last!.deliver(
+        envelope("DictationTranscript", {
+          text: "For the composer.",
+          is_final: true,
+          target: "chat",
+          delivery_id: "d-4",
+        }),
+      );
+
+      // A transcript the backend pastes itself, and one without an id, get no answer.
+      MockWebSocket.last!.deliver(
+        envelope("DictationTranscript", {
+          text: "Not for this app.",
+          is_final: true,
+          target: "insert",
+          delivery_id: "d-5",
+        }),
+      );
+      MockWebSocket.last!.deliver(
+        envelope("DictationTranscript", { text: "Old backend.", is_final: true, target: "chat" }),
+      );
+
+      expect(deliveryAnswers()).toEqual([
+        { id: "d-2", result: "field" },
+        { id: "d-3", result: "none" },
+        { id: "d-4", result: "composer" },
+      ]);
+    } finally {
+      field.remove();
+      background();
+    }
+  });
+
   it("shows one appshot receipt per capture and no window title", async () => {
     render(<Harness />);
     await Promise.resolve();
@@ -770,23 +855,26 @@ describe("useWebSocket VoiceBootStatus handling", () => {
 });
 
 describe("useWebSocket connection state (welcome-gated + warming)", () => {
-  const OriginalWS = globalThis.WebSocket;
+  let prevToken: string | undefined;
 
   beforeEach(() => {
-    (globalThis as unknown as { WebSocket: typeof MockWebSocket }).WebSocket =
-      MockWebSocket;
-    (window as unknown as { location: unknown }).location = {
-      protocol: "http:",
-      host: "localhost:5173",
-    };
+    prevToken = (window as unknown as { __JARVIS_TOKEN?: string }).__JARVIS_TOKEN;
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("location", new URL("http://localhost:5173/"));
     (window as unknown as { __JARVIS_TOKEN?: string }).__JARVIS_TOKEN = undefined;
     useEventStore.setState({ connected: false, wsWarming: true });
   });
 
   afterEach(() => {
     cleanup();
-    (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket =
-      OriginalWS;
+    useAgentChatStore.getState().disconnect();
+    resetFocusReporterForTests();
+    if (prevToken === undefined) {
+      delete (window as unknown as { __JARVIS_TOKEN?: string }).__JARVIS_TOKEN;
+    } else {
+      (window as unknown as { __JARVIS_TOKEN?: string }).__JARVIS_TOKEN = prevToken;
+    }
+    vi.unstubAllGlobals();
     MockWebSocket.last = null;
   });
 
@@ -863,27 +951,23 @@ describe("useWebSocket connection state (welcome-gated + warming)", () => {
   // state instead of flashing OFFLINE; a failed mint (dead session) must
   // still surface the honest offline state.
   it("keeps warming through a 4401 ticket retry, drops it when the mint fails", async () => {
-    const originalFetch = globalThis.fetch;
-    try {
-      (globalThis as unknown as { fetch: unknown }).fetch = vi.fn().mockResolvedValue({
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
         ok: true,
         json: () => Promise.resolve({ ticket: "one-time-abc", expires_in: 60 }),
-      });
-      render(<Harness />);
-      await Promise.resolve();
+      }),
+    );
+    render(<Harness />);
+    await Promise.resolve();
 
-      useEventStore.setState({ wsWarming: false });
-      MockWebSocket.last!.fire("close", { code: 4401 });
-      await waitFor(() => expect(useEventStore.getState().wsWarming).toBe(true));
-      expect(useEventStore.getState().connected).toBe(false);
+    useEventStore.setState({ wsWarming: false });
+    MockWebSocket.last!.fire("close", { code: 4401 });
+    await waitFor(() => expect(useEventStore.getState().wsWarming).toBe(true));
+    expect(useEventStore.getState().connected).toBe(false);
 
-      (globalThis as unknown as { fetch: unknown }).fetch = vi
-        .fn()
-        .mockResolvedValue({ ok: false });
-      MockWebSocket.last!.fire("close", { code: 4401 });
-      await waitFor(() => expect(useEventStore.getState().wsWarming).toBe(false));
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = originalFetch;
-    }
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
+    MockWebSocket.last!.fire("close", { code: 4401 });
+    await waitFor(() => expect(useEventStore.getState().wsWarming).toBe(false));
   });
 });

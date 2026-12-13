@@ -16,9 +16,18 @@ import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from dodaios.core.config import load_config
 from dodaios.core.process_utils import NO_WINDOW_CREATIONFLAGS
 from dodaios.platform import detect_platform
 from dodaios.platform.capabilities import detect_capabilities
+from dodaios.platform.chromium_profile import (
+    _real_local_app_data,
+    chrome_profile_launch_args,
+    extract_profile_directory_arg,
+    is_chrome_exe,
+    is_profile_dir,
+    resolve_chrome_profile_directory,
+)
 
 log = logging.getLogger(__name__)
 
@@ -203,13 +212,21 @@ def _parse_exe_from_shell_command(command: str) -> str | None:
     return parts[0] if parts else None
 
 
-def _windows_default_browser_exe() -> str | None:
-    r"""Resolve the user's chosen default https-handler down to its ``.exe`` path.
+def _parse_profile_from_shell_command(command: str) -> str | None:
+    """Extract a safe ``--profile-directory`` from a non-hijacked shell command.
 
-    Honors the browser CHOICE (Chrome/Edge/Firefox/…) while ignoring a dead or
-    hijacked ``--user-data-dir`` profile override. Returns an existing exe path or
-    None on any registry/parse miss. Never raises.
+    Returns ``None`` if ``--user-data-dir`` is present (guards against hijacked
+    handlers pointing at a dead isolated profile) or if no valid profile name is
+    found.
     """
+    raw = (command or "").strip()
+    if not raw or "--user-data-dir" in raw.lower():
+        return None
+    return extract_profile_directory_arg(raw)
+
+
+def _windows_default_browser_command() -> str | None:
+    """Read the user's chosen default https-handler shell command from winreg."""
     try:
         import winreg
     except ImportError:  # Registry integration is optional outside Windows.
@@ -227,10 +244,68 @@ def _windows_default_browser_exe() -> str | None:
             command, _ = winreg.QueryValueEx(key, "")  # "" = the (Default) value
     except OSError:  # An absent registry association leaves no executable to open.
         return None
+    return str(command) if command else None
+
+
+def _windows_default_browser_exe() -> str | None:
+    r"""Resolve the user's chosen default https-handler down to its ``.exe`` path.
+
+    Honors the browser CHOICE (Chrome/Edge/Firefox/…) while ignoring a dead or
+    hijacked ``--user-data-dir`` profile override. Returns an existing exe path or
+    None on any registry/parse miss. Never raises.
+    """
+    command = _windows_default_browser_command()
+    if not command:
+        return None
     exe = _parse_exe_from_shell_command(command)
     if exe and exe.lower().endswith(".exe") and Path(exe).exists():
         return exe
     return None
+
+
+def _windows_default_browser_profile() -> str | None:
+    """Return a non-hijacked ``--profile-directory`` from the default https handler."""
+    command = _windows_default_browser_command()
+    return _parse_profile_from_shell_command(command) if command else None
+
+
+def windows_default_browser_profile() -> str | None:
+    """Public wrapper returning the default Windows browser ``--profile-directory``."""
+    return _windows_default_browser_profile()
+
+
+def _windows_chrome_registry_exes() -> list[str]:
+    """Query Windows App Paths and ChromeHTML for ``chrome.exe`` locations."""
+    try:
+        import winreg
+    except ImportError:  # Registry integration is optional outside Windows.
+        return []
+    found: list[str] = []
+    app_paths = r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, app_paths) as key:
+                val, _ = winreg.QueryValueEx(key, "")
+            if isinstance(val, str):
+                cleaned = val.strip().strip('"')
+                if cleaned:
+                    found.append(cleaned)
+        except OSError:  # Absent registry App Paths entry is normal if Chrome is not registered.
+            continue
+    for hive, subkey in (
+        (winreg.HKEY_CLASSES_ROOT, r"ChromeHTML\shell\open\command"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Classes\ChromeHTML\shell\open\command"),
+    ):
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                cmd, _ = winreg.QueryValueEx(key, "")
+            if isinstance(cmd, str):
+                exe = _parse_exe_from_shell_command(cmd)
+                if exe:
+                    found.append(exe)
+        except OSError:  # Absent ChromeHTML handler is normal when Chrome is not installed.
+            continue
+    return found
 
 
 def _windows_browser_candidates() -> list[str]:
@@ -260,15 +335,96 @@ def _windows_browser_candidates() -> list[str]:
         os.environ.get("PROGRAMFILES", r"C:\Program Files"),
         os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
         os.environ.get("LOCALAPPDATA", ""),
+        _real_local_app_data() or "",
     ]
     for relpath in _WINDOWS_BROWSER_RELPATHS:
         for root in roots:
             if root:
                 _add(str(Path(root) / relpath))
+    for exe in _windows_chrome_registry_exes():
+        _add(exe)
+    _add(shutil.which("chrome.exe"))
     return out
 
 
-def _open_url_windows(url: str) -> bool:
+def configured_chrome_profile() -> str | None:
+    """Read ``[ui] chrome_profile`` without failing on config faults."""
+    try:
+        cfg = load_config()
+        val = getattr(getattr(cfg, "ui", None), "chrome_profile", None)
+        return str(val).strip() or None if val else None
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+        log.debug("open_path: failed to read ui.chrome_profile config: %s", exc)
+        return None
+
+
+def _resolve_requested_chrome_profile(chrome_profile: str | None) -> str | None:
+    """Resolve an explicit Chrome profile directory, name, or email if valid."""
+    raw = (chrome_profile or "").strip()
+    if not raw:
+        return None
+    resolved = resolve_chrome_profile_directory(raw)
+    return resolved if resolved and is_profile_dir(resolved) else None
+
+
+def _resolve_effective_url_profile(
+    chrome_profile: str | None,
+) -> tuple[str | None, bool]:
+    """Resolve explicit or configured Chrome profile for URL launches.
+
+    Returns ``(profile_dir, ok)``. When an explicit *chrome_profile* is given
+    and cannot be resolved, ``ok`` is ``False`` so callers never silently fall
+    back to ``[ui] chrome_profile``, registry defaults, or ``last_used``.
+    """
+    explicit = (chrome_profile or "").strip()
+    if explicit:
+        resolved = _resolve_requested_chrome_profile(explicit)
+        if not resolved:
+            log.warning(
+                "open_url: requested Chrome profile %r did not resolve — refusing fallback",
+                explicit,
+            )
+            return None, False
+        return resolved, True
+    configured = configured_chrome_profile()
+    return (_resolve_requested_chrome_profile(configured) if configured else None), True
+
+
+def _chrome_url_argv(
+    exe: str,
+    url: str,
+    *,
+    chrome_profile: str | None = None,
+    reuse_existing: bool = True,
+) -> list[str]:
+    """Build Windows browser argv, injecting the approved Chrome profile if known."""
+    if is_chrome_exe(exe):
+        explicit = (chrome_profile or "").strip()
+        if explicit:
+            req = _resolve_requested_chrome_profile(explicit)
+            if req is None:
+                return [exe, url] if reuse_existing else [exe, "--new-window", url]
+        else:
+            req = None
+        extra = chrome_profile_launch_args(
+            exe,
+            requested_profile=req,
+            registry_profile=_windows_default_browser_profile(),
+            config_profile=configured_chrome_profile(),
+        )
+        if not reuse_existing and "--new-window" not in extra:
+            extra = [*extra, "--new-window"]
+        if extra:
+            return [exe, *extra, url]
+    return [exe, url]
+
+
+def _open_url_windows(
+    url: str,
+    *,
+    chrome_profile: str | None = None,
+    reuse_existing: bool = True,
+) -> bool:
     """Open *url* in a visible browser on Windows. See :func:`open_url`.
 
     Launches a real browser exe DIRECTLY (CreateProcess, URL as one argv — ``&``
@@ -279,10 +435,26 @@ def _open_url_windows(url: str) -> bool:
     finally to ShellExecute. Returns True once a launcher is dispatched.
     """
     host = urlparse(url).hostname
-    for exe in _windows_browser_candidates():
+    explicit_profile = (chrome_profile or "").strip()
+    effective_profile, ok = _resolve_effective_url_profile(chrome_profile)
+    if not ok:
+        return False
+    requested_profile = effective_profile if explicit_profile else None
+    candidates = _windows_browser_candidates()
+    if effective_profile:
+        # Prefer Chrome first when a specific or configured Chrome profile is active.
+        candidates = sorted(candidates, key=lambda p: (0 if is_chrome_exe(p) else 1))
+    for exe in candidates:
         try:
             subprocess.Popen(  # noqa: S603
-                [exe, url], creationflags=NO_WINDOW_CREATIONFLAGS, close_fds=True
+                _chrome_url_argv(
+                    exe,
+                    url,
+                    chrome_profile=requested_profile,
+                    reuse_existing=reuse_existing,
+                ),
+                creationflags=NO_WINDOW_CREATIONFLAGS,
+                close_fds=True,
             )
             # Never log URL credentials, including one-time pairing fragments.
             log.info("open_url: launched %s -> %s", exe, host)
@@ -353,12 +525,40 @@ def _run_opener_checked(argv: list[str]) -> bool:
     return proc.returncode == 0
 
 
-def _open_url_macos(url: str) -> bool:
+def _open_url_macos(
+    url: str,
+    *,
+    chrome_profile: str | None = None,
+    reuse_existing: bool = True,
+) -> bool:
     """Open *url* on macOS: the default handler via ``open``, then explicit
     ``open -a <App>`` fallbacks if the default association is broken. See
     :func:`open_url`. Honest: returns False if nothing opened.
     """
     host = urlparse(url).hostname
+    resolved_profile, ok = _resolve_effective_url_profile(chrome_profile)
+    if not ok:
+        return False
+    if resolved_profile:
+        chrome_args = [f"--profile-directory={resolved_profile}"]
+        if not reuse_existing:
+            chrome_args.append("--new-window")
+        if _run_opener_checked(
+            [
+                "open",
+                "-na",
+                "Google Chrome",
+                "--args",
+                *chrome_args,
+                url,
+            ]
+        ):
+            log.info(
+                "open_url: macOS launched Google Chrome profile %s -> %s",
+                resolved_profile,
+                host,
+            )
+            return True
     if _run_opener_checked(["open", url]):
         log.info("open_url: macOS launched default browser -> %s", host)
         log.debug("open_url: browser launch completed")
@@ -371,7 +571,12 @@ def _open_url_macos(url: str) -> bool:
     return False
 
 
-def _open_url_linux(url: str) -> bool:
+def _open_url_linux(
+    url: str,
+    *,
+    chrome_profile: str | None = None,
+    reuse_existing: bool = True,
+) -> bool:
     """Open *url* on Linux: the default handler via ``xdg-open``, then a real
     browser binary probed on PATH if that fails (broken/absent xdg associations on
     a minimal desktop). See :func:`open_url`. Honest: returns False if nothing
@@ -379,6 +584,33 @@ def _open_url_linux(url: str) -> bool:
     so it mirrors the Windows direct launch — success means the process started.
     """
     host = urlparse(url).hostname
+    resolved_profile, ok = _resolve_effective_url_profile(chrome_profile)
+    if not ok:
+        return False
+    if resolved_profile:
+        for binname in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+            exe = shutil.which(binname)
+            if not exe:
+                continue
+            try:
+                argv = [exe, f"--profile-directory={resolved_profile}"]
+                if not reuse_existing:
+                    argv.append("--new-window")
+                argv.append(url)
+                subprocess.Popen(  # noqa: S603
+                    argv,
+                    creationflags=NO_WINDOW_CREATIONFLAGS,
+                    close_fds=True,
+                )
+                log.info(
+                    "open_url: Linux opened via %s (%s) -> %s",
+                    binname,
+                    resolved_profile,
+                    host,
+                )
+                return True
+            except OSError as exc:
+                log.warning("open_url: %s failed (%s); trying next", binname, type(exc).__name__)
     if _run_opener_checked(["xdg-open", url]):
         log.info("open_url: Linux launched default browser -> %s", host)
         log.debug("open_url: browser launch completed")
@@ -400,7 +632,12 @@ def _open_url_linux(url: str) -> bool:
     return False
 
 
-def open_url(url: str) -> bool:
+def open_url(
+    url: str,
+    *,
+    chrome_profile: str | None = None,
+    reuse_existing: bool = True,
+) -> bool:
     """Open *url* in the user's web browser. ``http``/``https`` only.
 
     The embedded desktop WebView2 cannot open external browser tabs (a
@@ -430,10 +667,16 @@ def open_url(url: str) -> bool:
         return False
     plat = detect_platform()
     if plat == "win32":
-        return _open_url_windows(url)
+        return _open_url_windows(
+            url, chrome_profile=chrome_profile, reuse_existing=reuse_existing
+        )
     if plat == "darwin":
-        return _open_url_macos(url)
-    return _open_url_linux(url)
+        return _open_url_macos(
+            url, chrome_profile=chrome_profile, reuse_existing=reuse_existing
+        )
+    return _open_url_linux(
+        url, chrome_profile=chrome_profile, reuse_existing=reuse_existing
+    )
 
 
 # A chat link must never launch a program. Media, documents and folders open
@@ -778,4 +1021,5 @@ __all__ = [
     "open_url",
     "prepare_chat_open",
     "reveal_in_folder",
+    "windows_default_browser_profile",
 ]

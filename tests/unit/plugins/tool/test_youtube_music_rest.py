@@ -335,7 +335,23 @@ async def test_play_reports_when_the_browser_withholds_autoplay():
     opener = Opener(media=media)
     out = await _tool(_search_handler, media=media, opener=opener).play(query="karma police")
     assert out["ok"] is True and out["playback_confirmed"] is False
+    assert "play" in media.calls
     assert "press play" in out["note"]
+
+
+async def test_play_nudges_paused_browser_and_confirms_when_it_starts():
+    class NudgingMedia(FakeMedia):
+        async def play(self):
+            self.calls.append("play")
+            self.after_open = _playing()
+            return True
+
+    media = NudgingMedia(now=None, after_open=_paused())
+    opener = Opener(media=media)
+    out = await _tool(_search_handler, media=media, opener=opener).play(query="karma police")
+    assert out["ok"] is True and out["playback_confirmed"] is True
+    assert media.calls == ["play"]
+    assert out["now"]["track"] == "Karma Police"
 
 
 async def test_play_without_browser_returns_the_link_honestly():
@@ -893,3 +909,53 @@ def test_activation_link_must_be_a_google_console_host() -> None:
     assert not _is_google_console_url("https://console.google.com.evil.example/x")
     assert not _is_google_console_url("https://console.x.google.com@evil.example/")
     assert not _is_google_console_url("http://console.cloud.google.com/")
+
+
+async def test_local_media_controls_work_without_oauth_token() -> None:
+    from uuid import uuid4
+
+    from dodaios.core.protocols import ExecutionContext
+
+    ctx = ExecutionContext(
+        trace_id=uuid4(), user_utterance="pause video", config={}, memory_read=None
+    )
+    media = FakeMedia(now=_playing("Python Tutorial", "Channel"))
+    tool = YouTubeMusicRestTool(
+        access_token_provider=lambda: None,
+        media=media,
+        playback_mode=lambda: "browser",
+    )
+    assert "without OAuth" in tool.description
+    now = await tool.execute({"action": "now_playing"}, ctx=ctx)
+    assert now.success and now.output["track"] == "Python Tutorial"
+    paused = await tool.execute({"action": "pause"}, ctx=ctx)
+    assert paused.success and paused.output["action"] == "pause"
+    nxt = await tool.execute({"action": "next"}, ctx=ctx)
+    assert nxt.success and nxt.output["action"] == "next"
+    resumed = await tool.execute({"action": "play"}, ctx=ctx)
+    assert resumed.success and resumed.output["resumed"] is True
+    assert media.calls == ["pause", "next", "play"]
+
+
+def test_target_matches_background_player_rejects_accidental_substrings() -> None:
+    state = {"title": "Karma Police", "artist": "Radiohead"}
+    # Empty, explicit background player, YouTube targets, and track/artist matches succeed.
+    for valid in (
+        None,
+        "",
+        "the background player",
+        "background player",
+        "YouTube Music",
+        "yt music",
+        "ytmusic",
+        "youtube",
+        "Karma",
+        "radiohead",
+    ):
+        assert YouTubeMusicRestTool._target_matches_background_player(valid, state) is True
+
+    # Substrings of "the background player" or unrelated apps must NOT match.
+    for invalid in ("player", "back", "play", "the", "background", "spotify", "vlc"):
+        assert YouTubeMusicRestTool._target_matches_background_player(invalid, state) is False
+
+

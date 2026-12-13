@@ -55,10 +55,11 @@ from dodaios.core.protocols import (
     Tool,
     ToolResult,
 )
+from dodaios.core.tool_call_ids import history_tool_call_ids, reserve_tool_call_id
 from dodaios.core.tool_read_only import allows_read
 from dodaios.core.turn_language import TURN_LANGUAGE, resolve_output_language
-from dodaios.i18n.locales import phrase_locale
 from dodaios.i18n import catalog as i18n_catalog
+from dodaios.i18n.locales import phrase_locale
 from dodaios.safety.tool_executor import VOICE_CONFIRM_SENTINEL, ToolExecutor
 from dodaios.trust.expectations import schema_for
 
@@ -185,8 +186,10 @@ def _images_from_artifacts(artifacts: object) -> list[ImageBlock]:
     artifact becomes an ImageBlock so it can ride on a user-role message back into
     the conversation. Non-image / malformed artifacts are skipped.
     """
+    if not isinstance(artifacts, Iterable) or isinstance(artifacts, (str, bytes, dict)):
+        return []
     blocks: list[ImageBlock] = []
-    for art in artifacts or ():
+    for art in artifacts:
         if isinstance(art, dict) and art.get("type") == "image" and art.get("data"):
             blocks.append(ImageBlock(
                 mime=str(art.get("mime") or "image/jpeg"),
@@ -201,7 +204,7 @@ log = logging.getLogger(__name__)
 # blocks it without executing the tool, and gives the LLM a redirect hint.
 _RESEARCH_KEYWORDS = re.compile(
     r"\b("
-    r"recherchier\w*|analysier\w*|erklaer\w*|erklär\w*|"  # i18n-allow: German input-matching data (research-intent classifier)
+    r"recherchier\w*|analysier\w*|erklaer\w*|erklär\w*|"  # i18n-allow: input data
     r"untersuch\w*|vergleich\w*|zusammenfass\w*|"
     r"research|analy[sz]e|explain|compare|summari[sz]e"
     r")\b",
@@ -261,7 +264,7 @@ _ASSISTANT_SELF_REFERENCE_RE = re.compile(
 
 _INSTRUCTIONAL_QUESTION_RE = re.compile(
     r"^\s*(?:"
-    r"wie\s+(?:kann|koennte|könnte|muss|soll|mach|mache|macht|geht|funktioniert)\s+"  # i18n-allow: German input-matching data (instructional-question classifier)
+    r"wie\s+(?:kann|koennte|könnte|muss|soll|mach|mache|macht|geht|funktioniert)\s+"  # i18n-allow
     r"|was\s+(?:ist|bedeutet|heisst|heißt)\s+"  # i18n-allow: same German input-matching data
     r"|woran\s+erkenne\s+"
     r"|warum\s+"
@@ -324,16 +327,16 @@ _INDICATIVE_SUBJECT_BEFORE_RE = re.compile(
 # These utterances must NEVER trigger side-effect tools — the Curator
 # (dodaios/memory/curator/) extracts the facts automatically in the background
 # and merges them into USER.md. Observation 2026-05-05: Gemini-3-Flash-Preview
-# interpreted "Ich heiße Ruben Lütke" as a task and spawned a Phase-6  # i18n-allow: forensic quote of the actual German utterance that triggered this bug
+# interpreted "Ich heiße Ruben Lütke" as a task and spawned a Phase-6  # i18n-allow
 # worker for a manual USER.md edit (failed with exit_code=1) —
 # a clear tool-choice misfire in weaker models.
 _SELF_IDENTIFICATION_RE = re.compile(
     r"^\s*(?:"
-    r"ich\s+(?:heisse|heiße)\s+\w+"  # i18n-allow: same German input-matching data (self-identification classifier)
+    r"ich\s+(?:heisse|heiße)\s+\w+"  # i18n-allow: self-id input data
     r"|mein\s+name\s+(?:ist|lautet)\s+\w+"
     r"|nenn(?:e|en\s+sie)?\s+mich\s+\w+"
     r"|du\s+(?:kannst|darfst|sollst)\s+mich\s+\w+\s+nennen"
-    r"|sie\s+(?:koennen|können|duerfen|dürfen|sollen)\s+mich\s+\w+\s+nennen"  # i18n-allow: German input-matching data (self-identification classifier)
+    r"|sie\s+(?:koennen|können|duerfen|dürfen|sollen)\s+mich\s+\w+\s+nennen"  # i18n-allow
     r"|meine\s+anrede\s+(?:ist|lautet)\s+\w+"  # i18n-allow: same German input-matching data
     r"|meine\s+pronomen\s+(?:ist|sind|lauten)\s+\w+"  # i18n-allow: same German input-matching data
     r"|my\s+name(?:\s+is|'s)\s+\w+"
@@ -697,9 +700,11 @@ class ToolUseLoop(_GuardsMixin):
         tool_context: dict[str, Any] | None = None,
         loop_control: LoopControl | None = None,
         deferred_tools: Iterable[str] = (),
+        internal_tools: dict[str, Tool] | None = None,
     ) -> None:
         self._brain = brain
         self._tools = tools
+        self._internal_tools: dict[str, Tool] = dict(internal_tools or {})
         self._executor = executor
         # Tools of this turn whose schemas are NOT sent (dodaios/brain/
         # tool_shortlist.py). They stay in ``tools`` and run when called; the
@@ -726,6 +731,12 @@ class ToolUseLoop(_GuardsMixin):
             canon = _canonical_tool_name(registered)
             self._alias_map[canon] = (
                 None if canon in self._alias_map else registered
+            )
+        self._internal_alias_map: dict[str, str | None] = {}
+        for registered in self._internal_tools:
+            canon = _canonical_tool_name(registered)
+            self._internal_alias_map[canon] = (
+                None if canon in self._internal_alias_map else registered
             )
         self._system_prompt = system_prompt
         self._budget = budget or IterationBudget()
@@ -775,9 +786,13 @@ class ToolUseLoop(_GuardsMixin):
         if tool is None or not isinstance(args, dict):
             return None
         tool, name, args = self._reroute_music_tool(tool, name, args, user_utterance)
+        tier_fn = getattr(tool, "risk_tier_for_args", None) if tool is not None else None
+        eff_tier = tier_fn(args) if callable(tier_fn) else getattr(tool, "risk_tier", "safe")
+        if eff_tier is None:
+            eff_tier = getattr(tool, "risk_tier", "safe")
         if (
             tool is None
-            or getattr(tool, "risk_tier", "safe") != "safe"
+            or eff_tier != "safe"
             or getattr(tool, "suppress_response", False)
             or name == "spawn_worker"
             or is_spawn_vehicle_call(name, args)
@@ -840,6 +855,21 @@ class ToolUseLoop(_GuardsMixin):
         )
         return tool, alias
 
+    def _resolve_internal_tool(self, requested: str) -> tuple[Tool | None, str]:
+        """Resolve *requested* against visible tools first, then internal-only tools."""
+        tool, resolved = self._resolve_tool(requested)
+        if tool is not None:
+            return tool, resolved
+        tool = self._internal_tools.get(requested)
+        if tool is not None:
+            return tool, requested
+        alias = self._internal_alias_map.get(_canonical_tool_name(requested))
+        if alias is not None:
+            tool = self._internal_tools.get(alias)
+            if tool is not None:
+                return tool, alias
+        return None, requested
+
     def _reroute_music_tool(
         self,
         tool: Tool | None,
@@ -847,29 +877,29 @@ class ToolUseLoop(_GuardsMixin):
         tool_args: Any,
         user_utterance: str,
     ) -> tuple[Tool | None, str, Any]:
-        """Send an unnamed music call to the preferred/only connected service.
-
-        Same resolver the skill capture uses. A named service still wins.
-        Never raises — a fault keeps the model's pick.
+        """Send an unnamed music call to the preferred/only connected service,
+        and keep ordinary YouTube / local control calls off disconnected music tools.
         """
         try:
             from dodaios.core.music_constants import MUSIC_PLUGIN_IDS
-            from dodaios.core.music_service import (
-                adapt_music_arguments,
-                reroute_music_tool,
-            )
-        except Exception:  # noqa: BLE001 — a routing nicety must never break a turn
+            from dodaios.core.music_service import plan_music_reroute
+        except ImportError as exc:
+            log.debug("tool_use_loop: music helpers unavailable: %s", exc)
             return tool, tool_name, tool_args
         if tool_name not in MUSIC_PLUGIN_IDS:
             return tool, tool_name, tool_args
+        args = tool_args if isinstance(tool_args, dict) else {}
+        available = set(self._tools) | set(self._internal_tools)
         try:
-            target = reroute_music_tool(tool_name, user_utterance)
+            target, planned_args = plan_music_reroute(
+                tool_name, args, user_utterance, available=available
+            )
         except Exception as exc:  # noqa: BLE001
             log.debug("tool_use_loop: music tool reroute skipped: %s", exc)
             return tool, tool_name, tool_args
         if target == tool_name:
             return tool, tool_name, tool_args
-        new_tool, new_name = self._resolve_tool(target)
+        new_tool, new_name = self._resolve_internal_tool(target)
         if new_tool is None:
             return tool, tool_name, tool_args
         log.info(
@@ -877,15 +907,7 @@ class ToolUseLoop(_GuardsMixin):
             tool_name,
             new_name,
         )
-        args = tool_args if isinstance(tool_args, dict) else {}
-        try:
-            adapted = adapt_music_arguments(
-                user_utterance, source=tool_name, target=new_name, args=args
-            )
-        except Exception as exc:  # noqa: BLE001
-            log.debug("tool_use_loop: music arg adapt skipped: %s", exc)
-            adapted = args
-        return new_tool, new_name, adapted
+        return new_tool, new_name, planned_args
 
     async def _publish_guard_denied(
         self, tool_name: str, reason: str, tid: UUID,
@@ -1090,6 +1112,7 @@ class ToolUseLoop(_GuardsMixin):
             messages=current_messages,
             tools_payload=tools_payload,
             final_agg=final_agg,
+            used_call_ids=history_tool_call_ids(current_messages),
         )
 
         while True:
@@ -1218,7 +1241,7 @@ class ToolUseLoop(_GuardsMixin):
                     agg.finish_reason = "tool_use"
 
     def _drop_duplicate_calls(self, st: _RunState, agg: StreamingAggregate) -> bool:
-        """Drop calls whose id already ran; True when only repeats were left."""
+        """Drop repeated provider calls and assign each accepted call an internal id."""
         duplicate_only_round = False
         if agg.tool_calls:
             had_tool_calls = True
@@ -1233,6 +1256,7 @@ class ToolUseLoop(_GuardsMixin):
                     continue
                 if call_id:
                     st.seen_call_ids.add(call_id)
+                call["id"] = reserve_tool_call_id(call_id, st.used_call_ids)
                 unique_calls.append(call)
             agg.tool_calls = unique_calls
             duplicate_only_round = had_tool_calls and not unique_calls
@@ -1363,7 +1387,7 @@ class ToolUseLoop(_GuardsMixin):
         for tc in agg.tool_calls:
             tool_use_part: dict[str, Any] = {
                 "type": "tool_use",
-                "id": tc.get("id", f"call_{uuid4().hex[:8]}"),
+                "id": tc["id"],
                 "name": tc.get("name", ""),
                 "input": tc.get("input", {}),
             }
@@ -1407,14 +1431,32 @@ class ToolUseLoop(_GuardsMixin):
             )
         st.why = agg.text or ""
 
-        for call_index, tc in enumerate(st.round_calls):
-            if await self._run_tool_call(st, call_index, tc) is _Step.RETURN:
-                return _Step.RETURN
-        return _Step.PROCEED
+        try:
+            for call_index, tc in enumerate(st.round_calls):
+                if await self._run_tool_call(st, call_index, tc) is _Step.RETURN:
+                    return _Step.RETURN
+            return _Step.PROCEED
+        finally:
+            self._cancel_unconsumed_prefetches(st)
 
     def _exec_tool(
         self, st: _RunState, tool_obj: Any, args_in: Any, lang: str, why: str
     ) -> Awaitable[Any]:
+        snapshot: dict[str, Any] = {
+            **self._tool_context,
+            "output_language": lang,
+            "voice_confirm": st.voice_confirm,
+        }
+        ref = str(self._tool_context.get("approval_ref") or "")
+        if (
+            st.voice_confirm
+            and "account_email" not in snapshot
+            and not ref.startswith("agent-chat:")
+        ):
+            from dodaios.accounts import voice_account_snapshot
+
+            live_sid = str(snapshot.get("live_session_id") or "") or None
+            snapshot.update(voice_account_snapshot(live_sid))
         return self._executor.execute(
             tool_obj, args_in,
             # A turn whose text the application composed (a
@@ -1423,11 +1465,7 @@ class ToolUseLoop(_GuardsMixin):
             user_utterance=str(
                 self._tool_context.get("person_request") or st.user_utterance
             ),
-            config_snapshot={
-                **self._tool_context,
-                "output_language": lang,
-                "voice_confirm": st.voice_confirm,
-            },
+            config_snapshot=snapshot,
             trace_id=st.tid,
             # Session-Decision-Log: the model's natural-language text
             # emitted alongside this tool call IS the "why". Captured
@@ -1457,7 +1495,7 @@ class ToolUseLoop(_GuardsMixin):
             )
 
     def _start_read_run(self, st: _RunState, start: int) -> None:
-        """Start the reads that follow ``start`` together, when there are two or more."""
+        """Start the reads that follow ``start`` concurrently via ``asyncio.gather``."""
         calls = st.round_calls
         lang = st.round_lang
         why = st.why
@@ -1473,16 +1511,43 @@ class ToolUseLoop(_GuardsMixin):
             run.append((j, *picked))
         if len(run) < 2:
             return
-        for j, tool_obj, name_obj, args_obj in run:
-            task = asyncio.ensure_future(
-                self._timed_read(st, tool_obj, args_obj, lang, why)
+        batch_task: asyncio.Task[list[Any]] = asyncio.ensure_future(
+            asyncio.gather(
+                *(
+                    self._timed_read(st, tool_obj, args_obj, lang, why)
+                    for _j, tool_obj, _name_obj, args_obj in run
+                ),
+                return_exceptions=True,
             )
-            # Never leave an unretrieved exception behind if the round
-            # ends before this result is consumed.
-            task.add_done_callback(
-                lambda t: t.cancelled() or t.exception()
-            )
-            early[j] = (name_obj, task)
+        )
+        # Never leave an unretrieved exception behind if the round
+        # ends before this batch is consumed.
+        batch_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+        async def _slot_result(pos: int) -> Any:
+            try:
+                outcomes = await batch_task
+            except asyncio.CancelledError:
+                if not batch_task.done():
+                    batch_task.cancel()
+                raise
+            outcome = outcomes[pos]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        for pos, (j, _tool_obj, name_obj, _args_obj) in enumerate(run):
+            slot_task = asyncio.ensure_future(_slot_result(pos))
+            slot_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            early[j] = (name_obj, slot_task)
+
+    @staticmethod
+    def _cancel_unconsumed_prefetches(st: _RunState) -> None:
+        """Cancel any remaining prefetched tasks if a round exits early."""
+        for _name_obj, task in st.prefetched.values():
+            if not task.done():
+                task.cancel()
+        st.prefetched.clear()
 
     async def _run_tool_call(
         self, st: _RunState, call_index: int, tc: dict[str, Any]
@@ -1492,7 +1557,7 @@ class ToolUseLoop(_GuardsMixin):
             self._start_read_run(st, call_index)
         tool_name = tc.get("name", "")
         tool_args = tc.get("input", {})
-        call_id = tc.get("id", "")
+        call_id = tc["id"]
         st.final_agg.tool_calls.append(dict(tc))
         # Wave 2: reset per tool-call so a guard/refusal branch on a
         # later iteration cannot reuse a stale executor result when we
@@ -1794,8 +1859,8 @@ class ToolUseLoop(_GuardsMixin):
         if st.text_consumer is not None and suppress_output:
             try:
                 st.text_consumer(suppress_output)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 # Consumer errors must not block the final return —
                 # speech-pipeline bugs are surfaced upstream via
                 # AnnouncementRequested events.
-                pass
+                log.debug("tool_use_loop: text_consumer error suppressed: %s", exc)

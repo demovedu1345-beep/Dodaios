@@ -1,20 +1,15 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import type { DictationStatus } from "@/hooks/useDictation";
-import { loadLocaleChunk } from "@/i18n";
-import { useEventStore } from "@/store/events";
-import { formatCombo } from "@/views/settings/KeybindRow";
-import { testEntry } from "@/views/voice/dictation/testEntry";
 
-import { DictationTab } from "./DictationTab";
+const hook = { value: {} as Record<string, unknown> };
 
-const hook = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
-
-vi.mock("@/hooks/useDictation", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/useDictation")>()),
-  useDictation: () => hook.value,
-}));
+let loadLocaleChunk: typeof import("@/i18n").loadLocaleChunk;
+let useEventStore: typeof import("@/store/events").useEventStore;
+let formatCombo: typeof import("@/views/settings/KeybindRow").formatCombo;
+let testEntry: typeof import("@/views/voice/dictation/testEntry").testEntry;
+let DictationTab: typeof import("./DictationTab").DictationTab;
 
 function status(overrides: Partial<DictationStatus> = {}): DictationStatus {
   return {
@@ -64,7 +59,22 @@ const toggle = () => screen.queryByTestId("dictation-toggle") as HTMLButtonEleme
 const toasts = () => useEventStore.getState().toasts.map(({ kind, message }) => ({ kind, message }));
 
 beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/hooks/useDictation", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/hooks/useDictation")>()),
+    useDictation: () => hook.value,
+  }));
+  ({ loadLocaleChunk } = await import("@/i18n"));
+  ({ useEventStore } = await import("@/store/events"));
+  ({ formatCombo } = await import("@/views/settings/KeybindRow"));
+  ({ testEntry } = await import("@/views/voice/dictation/testEntry"));
+  ({ DictationTab } = await import("./DictationTab"));
   await loadLocaleChunk("voice");
+});
+
+afterAll(() => {
+  vi.doUnmock("@/hooks/useDictation");
+  vi.resetModules();
 });
 
 beforeEach(() => {
@@ -250,6 +260,50 @@ describe("the Dictation tab", () => {
     expect(screen.getByTestId("dictation-entry-remark").textContent).toContain(
       "Model unreachable",
     );
+  });
+});
+
+describe("the recording sound switch", () => {
+  const sound = () => screen.queryByTestId("dictation-sound");
+
+  it("waits for the settings, then shows what is saved", () => {
+    dictation();
+    const view = render(<DictationTab />);
+    expect(sound()).toBeNull();
+    view.unmount();
+
+    dictation({ settings: { sound: true }, soundMaster: true });
+    render(<DictationTab />);
+    expect(sound()?.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByTestId("dictation-sound-muted")).toBeNull();
+  });
+
+  it("saves the choice at once", async () => {
+    const saveSettings = vi.fn().mockResolvedValue(undefined);
+    dictation({ settings: { sound: true }, soundMaster: true, saveSettings });
+    render(<DictationTab />);
+    await act(async () => {
+      fireEvent.click(sound()!);
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ sound: false });
+    expect(toasts()).toEqual([]);
+  });
+
+  it("says when the choice could not be saved", async () => {
+    const saveSettings = vi.fn().mockRejectedValue(new Error("offline"));
+    dictation({ settings: { sound: false }, soundMaster: true, saveSettings });
+    render(<DictationTab />);
+    await act(async () => {
+      fireEvent.click(sound()!);
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ sound: true });
+    expect(toasts().map((toast) => toast.kind)).toEqual(["error"]);
+  });
+
+  it("says why it has no effect while all sounds of the app are off", () => {
+    dictation({ settings: { sound: true }, soundMaster: false });
+    render(<DictationTab />);
+    expect(screen.getByTestId("dictation-sound-muted").textContent).toBeTruthy();
   });
 });
 

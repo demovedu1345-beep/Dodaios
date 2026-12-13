@@ -23,7 +23,9 @@ else:
 def _include_own_work_routes(app: FastAPI) -> None:
     """The pages on what the assistant does on its own. Each state slot is filled
     at startup (``lifecycle``); until then its routes answer 503."""
+    from ..accounts_routes import router as accounts_router
     from ..folio_routes import router as folio_router
+    from ..learning_book_routes import router as learning_book_router
     from ..self_build_routes import router as self_build_router
     from ..self_change_routes import router as self_change_router
     from ..self_improvement_routes import router as self_improvement_router
@@ -40,6 +42,17 @@ def _include_own_work_routes(app: FastAPI) -> None:
     # Folio (/api/folio/*): proposals, runs and reviews for the person's coding projects.
     app.state.folio = None
     app.include_router(folio_router)
+    # The learning book (/api/learning-book): the four loops above on one page, read-only.
+    app.include_router(learning_book_router)
+    app.include_router(accounts_router)
+
+
+def _mount_settings_routers(app: FastAPI) -> None:
+    from ..settings_chrome_profile_routes import router as chrome_profile_router
+    from ..settings_routes import router as settings_router
+
+    app.include_router(settings_router)
+    app.include_router(chrome_profile_router)
 
 
 class AppSetupMixin(_HostBase):
@@ -103,6 +116,7 @@ class AppSetupMixin(_HostBase):
         from ..deck_routes import router as deck_router
         from ..designs_routes import router as designs_router
         from ..desktop_routes import router as desktop_router
+        from ..devin_routes import router as devin_router
         from ..diagnostics_routes import router as diagnostics_router
         from ..dictation_routes import router as dictation_router
         from ..dictionary_routes import router as dictionary_router
@@ -114,7 +128,6 @@ class AppSetupMixin(_HostBase):
         from ..feedback_routes import router as feedback_router
         from ..friends_routes import router as friends_router
         from ..frontier_routes import router as frontier_router
-        from ..devin_routes import router as devin_router
         from ..grok_build_routes import router as grok_build_router
         from ..ide_browser_routes import router as ide_browser_router
         from ..ide_skills_routes import router as ide_skills_router
@@ -161,7 +174,6 @@ class AppSetupMixin(_HostBase):
         from ..self_mod_routes import router as self_mod_router
         from ..server_pairing_routes import router as server_pairing_router
         from ..sessions_routes import router as sessions_router
-        from ..settings_routes import router as settings_router
         from ..setup_report_routes import router as setup_report_router
         from ..skills_routes import router as skills_router
         from ..slack_channel_routes import router as slack_channel_router
@@ -242,7 +254,7 @@ class AppSetupMixin(_HostBase):
         app.include_router(wallpaper_router)
         app.include_router(ide_browser_router)
         app.include_router(profile_router)
-        app.include_router(settings_router)
+        _mount_settings_routers(app)
         app.include_router(soul_router)
         app.include_router(permissions_router)
         # In-app updater (GET status / POST apply). Managed-install only — see
@@ -384,15 +396,7 @@ class AppSetupMixin(_HostBase):
         # "Speak in this conversation". Reuses chat_store + session_store +
         # brain + speech_pipeline from app.state (graceful 503s when absent).
         app.include_router(chats_router)
-        # Agent chat — the typed front-page chat as an agent session on the
-        # agent-tier providers (dodaios/agent_chat). The service is built on
-        # first use by the routes (store = data/agent_chat.db) so nothing
-        # opens on the boot path (AP-26); stop() cancels running turns.
-        app.state.agent_chat = None
-        app.state.agent_chat_factory = self._build_agent_chat_service
-        app.include_router(attention_router)
-        app.include_router(status_light_router)
-        app.include_router(agent_chat_router)
+        self._configure_agent_chat(app, attention_router, status_light_router, agent_chat_router)
         # What a short phrase starts ("good morning"): the lead's rituals.
         app.include_router(ritual_router)
         from ..agent_server_routes import router as agent_server_router
@@ -750,3 +754,20 @@ class AppSetupMixin(_HostBase):
         if pending:
             logger.warning("{} registry bootstrap owner(s) still stopping", len(pending))
         return not pending
+
+    def _configure_agent_chat(
+        self, app: Any, attention_router: Any, status_light_router: Any, agent_chat_router: Any
+    ) -> None:
+        # Agent chat — the typed front-page chat as an agent session on the
+        # agent-tier providers (dodaios/agent_chat). The service is built on
+        # first use by the routes (store = data/agent_chat.db) so nothing
+        # opens on the boot path (AP-26); stop() cancels running turns.
+        app.state.agent_chat = None
+        app.state.agent_chat_factory = self._build_agent_chat_service
+        app.state.agent_chat_db = (
+            Path(getattr(getattr(self.cfg, "memory", None), "data_dir", None) or "data")
+            / "agent_chat.db"
+        )
+        app.include_router(attention_router)
+        app.include_router(status_light_router)
+        app.include_router(agent_chat_router)

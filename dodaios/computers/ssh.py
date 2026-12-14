@@ -288,12 +288,16 @@ def authorize_key_command(public_key: str) -> str:
     quoted = shlex.quote(public_key.strip())
     keys = "~/.ssh/authorized_keys"
     return (
-        f"umask 077 && mkdir -p ~/.ssh && touch {keys} && "
-        # Normalize CRLF for comparison only. Existing keys are never rewritten;
-        # Git-for-Windows tools can otherwise disagree about a terminal CR.
-        f"(tr -d '\\r' < {keys} | grep -qxF -- {quoted} || "
-        f'{{ if [ -s {keys} ] && [ -n "$(tail -c 1 {keys})" ]; then echo >> {keys}; fi; '
-        f"printf '%s\\n' {quoted} >> {keys}; }}) && "
+        f"umask 077 && mkdir -p ~/.ssh && touch {keys} && [ -r {keys} ] && "
+        # Compare with shell builtins: no external pattern/argument conversion.
+        # Accept one terminal CR for CRLF, without rewriting existing bytes.
+        f"(key={quoted}; cr=$(printf '\\r'); present=; "
+        'while IFS= read -r line || [ -n "$line" ]; do '
+        'if [ "$line" = "$key" ] || [ "$line" = "$key$cr" ]; then '
+        f"present=1; break; fi; done < {keys}; "
+        'if [ -z "$present" ]; then '
+        f'if [ -s {keys} ] && [ -n "$(tail -c 1 {keys})" ]; then echo >> {keys}; fi; '
+        f"printf '%s\\n' \"$key\" >> {keys}; fi) && "
         f"chmod 700 ~/.ssh && chmod 600 {keys}"
     )
 

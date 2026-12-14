@@ -304,7 +304,10 @@ def main(argv: list[str] | None = None) -> int:
         queue_when_green(branch)
         report_gate()
         return 0
-    created = run(["gh", "pr", "create", "--fill", "--base", "main", "--label", "auto-merge"])
+    created = run(
+        ["gh", "pr", "create", "--head", branch, "--fill", "--base", "main",
+         "--label", "auto-merge"]
+    )
     print(created.stdout + created.stderr)
     if created.returncode != 0:
         return 7

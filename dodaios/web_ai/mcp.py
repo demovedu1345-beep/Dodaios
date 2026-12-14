@@ -245,8 +245,9 @@ def _build_server(store_factory: Callable[[], Any]) -> Any:
 
     # The repository pins SDK 1.x. SDK 2.x keeps the same wire protocol but
     # replaces decorators with callbacks; tolerate it for optional installs.
+    server_factory: Any = Server
     if hasattr(Server, "list_tools"):
-        server: Any = Server("dodaios-web-ai")
+        server: Any = server_factory("dodaios-web-ai")
         server.list_tools()(listed)
         server.call_tool()(called)
         return server
@@ -257,7 +258,7 @@ def _build_server(store_factory: Callable[[], Any]) -> Any:
     async def on_call_tool(_ctx: Any, params: Any) -> Any:
         return await called(params.name, params.arguments)
 
-    return Server("dodaios-web-ai", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+    return server_factory("dodaios-web-ai", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
 
 
 async def _off_thread(call: Callable[[], Any]) -> Any:

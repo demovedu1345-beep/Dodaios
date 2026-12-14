@@ -123,7 +123,10 @@ def test_file_swapped_between_check_and_open_is_rejected(store, project, tmp_pat
         task(store, project)
 
 
-@pytest.mark.parametrize("text", ["\x00", "\ud800", "x" * (512 * 1024 + 1)])
+@pytest.mark.parametrize(
+    "text", ["\x00", "\ud800", "x" * (512 * 1024 + 1)],
+    ids=["null-byte", "invalid-unicode", "oversized"],
+)
 def test_invalid_import_text_is_refused(store, project, text):
     created = task(store, project)
     with pytest.raises(BridgeError):

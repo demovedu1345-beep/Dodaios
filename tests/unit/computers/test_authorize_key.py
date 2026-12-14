@@ -51,3 +51,16 @@ def test_planting_twice_adds_the_key_once(tmp_path: Path) -> None:
     _run(tmp_path)
 
     assert _lines(tmp_path) == [NEW_KEY]
+
+
+def test_existing_crlf_key_is_not_duplicated_or_rewritten(tmp_path: Path) -> None:
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    original = (OLD_KEY + "\r\n" + NEW_KEY + "\r\n").encode()
+    keys = ssh / "authorized_keys"
+    keys.write_bytes(original)
+
+    _run(tmp_path)
+
+    assert keys.read_bytes() == original
+    assert _lines(tmp_path) == [OLD_KEY, NEW_KEY]

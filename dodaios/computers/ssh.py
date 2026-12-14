@@ -289,7 +289,9 @@ def authorize_key_command(public_key: str) -> str:
     keys = "~/.ssh/authorized_keys"
     return (
         f"umask 077 && mkdir -p ~/.ssh && touch {keys} && "
-        f"(grep -qxF {quoted} {keys} || "
+        # Normalize CRLF for comparison only. Existing keys are never rewritten;
+        # Git-for-Windows tools can otherwise disagree about a terminal CR.
+        f"(tr -d '\\r' < {keys} | grep -qxF -- {quoted} || "
         f'{{ if [ -s {keys} ] && [ -n "$(tail -c 1 {keys})" ]; then echo >> {keys}; fi; '
         f"printf '%s\\n' {quoted} >> {keys}; }}) && "
         f"chmod 700 ~/.ssh && chmod 600 {keys}"

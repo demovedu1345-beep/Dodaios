@@ -3,6 +3,7 @@ import { ClipboardCopy, ExternalLink, Globe, Loader2, RefreshCw, Upload } from "
 import { fill, useLocaleChunk, useT } from "@/i18n";
 import { usePanelWorkspace } from "@/store/ideChat";
 import { openExternalUrl } from "@/lib/openExternal";
+import { BrandedSelect } from "@/components/ui/select";
 import { WEB_AI_WEBSITES, webAiApi, type WebAiAction, type WebAiProvider, type WebAiTask } from "@/lib/webAiApi";
 
 const BUTTON = "inline-flex items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40";
@@ -146,9 +147,12 @@ export function WebAiBridgePanel() {
       <label className="block space-y-1 text-xs text-muted-foreground"><span>{t("web_ai.approved_files")}</span><textarea rows={2} value={files} onChange={(event) => setFiles(event.target.value)} placeholder={t("web_ai.files_hint")} className={`${INPUT} font-mono text-xs`} /></label>
       <button type="submit" disabled={busy || !objective.trim() || !providers.some((item) => item.id === provider && !!WEB_AI_WEBSITES[item.id])} className={`${BUTTON} w-full bg-primary text-primary-foreground hover:bg-primary/90`}>{t("web_ai.prepare")}</button>
     </form>
-    <label className="block space-y-1 text-xs text-muted-foreground"><span>{t("web_ai.history")}</span><select className={INPUT} value={task?.task_id ?? ""} disabled={busy} onChange={(event) => { const id = event.target.value; if (id) void run(async () => { acceptTask(await webAiApi.task(id)); setResponse(""); setArtifactName(""); }); }}>
-      <option value="">{t("web_ai.select_task")}</option>{tasks.map((item) => <option key={item.task_id} value={item.task_id}>{item.objective.slice(0, 70)} · {statusLabel(item.status)}</option>)}
-    </select></label>
+    <div className="block space-y-1 text-xs text-muted-foreground"><span>{t("web_ai.history")}</span><BrandedSelect
+      ariaLabel={t("web_ai.history")} placeholder={t("web_ai.select_task")} className="w-full"
+      value={task?.task_id ?? ""} disabled={busy}
+      options={tasks.map((item) => ({ value: item.task_id, label: `${item.objective.slice(0, 70)} - ${statusLabel(item.status)}` }))}
+      onValueChange={(id) => { if (id) void run(async () => { acceptTask(await webAiApi.task(id)); setResponse(""); setArtifactName(""); }); }}
+    /></div>
     {task && <article className="space-y-3 border-t border-border pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="break-words font-medium">{task.objective}</h3><span className="rounded-full bg-muted px-2 py-1 text-xs">{statusLabel(task.status)}</span></div>
       <p className="text-xs text-muted-foreground">{fill(t("web_ai.revision"), { revision: task.context_revision })}</p>

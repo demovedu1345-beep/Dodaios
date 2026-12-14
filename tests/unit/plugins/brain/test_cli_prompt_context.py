@@ -231,7 +231,8 @@ def test_society_briefing_survives_all_cli_brains() -> None:
         assert "## You are Scout — Research Analyst" in prompt, provider
         assert "Always verify sources before reporting." in prompt, provider
         assert "one to three short sentences" not in prompt, provider
-        assert "Never claim an action or result" not in prompt, provider
+        # Evidence requirements apply to specialist agents as well as the assistant.
+        assert "Never claim an action or result unless a verified tool call" in prompt, provider
         assert runtime_line in prompt, provider
         assert "REPLY LANGUAGE" in prompt, provider
 

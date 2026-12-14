@@ -56,7 +56,7 @@ import time
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from dodaios.dictation.idle_release import DEFAULT_IDLE_MINUTES, IdleRelease
 
@@ -196,7 +196,8 @@ class _WorkerModel:
         self._cleanup = weakref.finalize(self, _release_abandoned_worker, proc)
         # No new threads during interpreter shutdown. Parent pipe closure is
         # the worker's existing EOF/exit path at process shutdown.
-        self._cleanup.atexit = False  # Writable property despite finalize's slots.
+        # finalize exposes a writable property outside its declared slots.
+        cast(Any, self._cleanup).atexit = False
 
     def transcribe(
         self,

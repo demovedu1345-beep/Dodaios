@@ -82,7 +82,7 @@ def test_both_voice_personas_include_reporting_without_losing_spoken_rules() -> 
     for prompt in (load_persona_prompt(), load_compact_persona_prompt()):
         assert "REPORTING RESULTS" in prompt
         assert "SPOKEN" in prompt
-        assert "spell every number" in prompt
+        assert "spell numbers, dates, times and units" in prompt
 
 
 @pytest.mark.parametrize("briefed", [True, False])

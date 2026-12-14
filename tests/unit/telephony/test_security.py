@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 from urllib.parse import quote, urlencode
 
 from twilio.request_validator import RequestValidator
@@ -16,6 +19,13 @@ from dodaios.telephony.security import (
     signature_algorithm_from_header,
     validate_twilio_signature,
 )
+
+
+def _sha256_signature(token: str, url: str, params: dict[str, str]) -> str:
+    """Independent protocol fixture, including SDKs with only SHA-1 signing."""
+    payload = url + "".join(key + params[key] for key in sorted(params))
+    digest = hmac.new(token.encode(), payload.encode(), hashlib.sha256).digest()
+    return base64.b64encode(digest).decode()
 
 
 def test_generate_call_secret_is_unique_and_urlsafe():
@@ -211,7 +221,7 @@ def test_validate_signature_supports_algorithm_header_and_json_body_sha256():
     body = '{"CallSid":"CA1"}'
     body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
     url = f"https://jarvis.example.com/api/telephony/voice?bodySHA256={body_hash}"
-    sig = RequestValidator(token).compute_signature(url, {}, algorithm="HMAC_SHA256")
+    sig = _sha256_signature(token, url, {})
     assert validate_twilio_signature(
         auth_token=token,
         signature=sig,
@@ -229,9 +239,7 @@ def test_validate_signature_supports_algorithm_header_and_json_body_sha256():
 
     form_url = "https://jarvis.example.com/api/telephony/voice"
     form_params = {"CallSid": "CA1", "From": "+4930"}
-    form_sig = RequestValidator(token).compute_signature(
-        form_url, form_params, algorithm="HMAC_SHA256"
-    )
+    form_sig = _sha256_signature(token, form_url, form_params)
     assert validate_twilio_signature(
         auth_token=token,
         signature=form_sig,
@@ -249,17 +257,13 @@ def test_validate_signature_fallback_hmac_sha256_when_validator_rejects_algorith
     token = "abcdef1234567890"
     form_url = "https://jarvis.example.com/api/telephony/voice"
     form_params = {"CallSid": "CA1", "From": "+4930"}
-    sha256_form_sig = RequestValidator(token).compute_signature(
-        form_url, form_params, algorithm="HMAC_SHA256"
-    )
+    sha256_form_sig = _sha256_signature(token, form_url, form_params)
     sha1_form_sig = RequestValidator(token).compute_signature(form_url, form_params)
 
     body = '{"CallSid":"CA1"}'
     body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
     body_url = f"https://jarvis.example.com/api/telephony/voice?bodySHA256={body_hash}"
-    sha256_body_sig = RequestValidator(token).compute_signature(
-        body_url, {}, algorithm="HMAC_SHA256"
-    )
+    sha256_body_sig = _sha256_signature(token, body_url, {})
 
     real_validator_cls = RequestValidator
 
@@ -333,7 +337,7 @@ def test_validate_signature_rejects_sha256_mismatch():
     body = '{"CallSid":"CA1"}'
     body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
     body_url = f"{url}?bodySHA256={body_hash}"
-    sig = RequestValidator(token).compute_signature(body_url, {}, algorithm="HMAC_SHA256")
+    sig = _sha256_signature(token, body_url, {})
     assert not validate_twilio_signature(
         auth_token=token,
         signature=sig,

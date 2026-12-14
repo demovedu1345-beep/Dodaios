@@ -685,7 +685,7 @@ async def test_recovery_preserves_context_and_waits_for_new_input(ledger, monkey
 
     monkeypatch.setattr(recovery, "connection_permit", permit)
     monkeypatch.setattr(module.random, "uniform", lambda *args: 0)
-    sent, opened = [], []
+    sent, opened, wire_events = [], [], []
 
     async def send(event):
         sent.append(event)
@@ -701,7 +701,8 @@ async def test_recovery_preserves_context_and_waits_for_new_input(ledger, monkey
             return {"type": "session.started", "session": {"id": "replacement"}}
 
         async def send(self, event):
-            sent.append(event)
+            # Provider control traffic is separate from browser transcript frames.
+            wire_events.append(event)
 
     class Provider:
         name = "test"

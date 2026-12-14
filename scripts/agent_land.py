@@ -199,9 +199,15 @@ def main(argv: list[str] | None = None) -> int:
     upstream = f"{args.remote}/main"
 
     step(f"1/4 rebase {branch} onto {upstream}")
-    if run(["git", "fetch", "--quiet", args.remote, "main"]).returncode != 0:
+    if run(["git", "fetch", "--quiet", args.remote, "refs/heads/main"]).returncode != 0:
         print(f"Could not fetch {upstream}.")
         return 2
+    fetched = run(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+    if fetched.returncode != 0 or not fetched.stdout.strip():
+        print("Could not resolve the fetched main commit.")
+        return 2
+    # Custom fetch mappings may leave origin/main absent or stale.
+    upstream = fetched.stdout.strip()
     if run(["git", "merge-base", "HEAD", upstream]).returncode != 0:
         # The history was rewritten once (2026-10-27); a branch cut before
         # that shares no commit with main, and a rebase would replay all of it.

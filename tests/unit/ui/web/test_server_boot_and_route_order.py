@@ -59,8 +59,10 @@ EXPECTED_BOOT_ORDER = [
     "_init_channel_stack",
 ]
 
-EXPECTED_ROUTE_COUNT = 134
-EXPECTED_ROUTE_DIGEST = "03a69ff40075f200c322ea72d399d65db66c99b637f37c4f1212acc9014bbae0"
+# Reviewed after adding the scoped bridge, account and browser-settings surfaces.
+# Include router prefixes so swapping lazy routers changes this fingerprint too.
+EXPECTED_ROUTE_COUNT = 137
+EXPECTED_ROUTE_DIGEST = "1dca80c4d03cc1fc1e06de66c27d1e9bfdc857458535ff4c016be2c1dca3dd55"
 
 
 def _mounted(server: WebServer) -> list[tuple[str, str]]:
@@ -69,7 +71,9 @@ def _mounted(server: WebServer) -> list[tuple[str, str]]:
         if type(route).__name__ == "Mount":  # present only when a UI build exists
             continue
         methods = ",".join(sorted(getattr(route, "methods", None) or ())) or "-"
-        out.append((methods, getattr(route, "path", getattr(route, "name", "?"))))
+        original = getattr(route, "original_router", None)
+        prefix = getattr(original, "prefix", None)
+        out.append((methods, prefix or getattr(route, "path", getattr(route, "name", "?"))))
     return out
 
 
@@ -79,6 +83,10 @@ def test_routes_are_mounted_in_the_recorded_order() -> None:
     digest = hashlib.sha256("\n".join(f"{m} {p}" for m, p in mounted).encode()).hexdigest()
     assert len(mounted) == EXPECTED_ROUTE_COUNT
     assert digest == EXPECTED_ROUTE_DIGEST
+    # Keep the bridge between the Workspace and its CLI surface, before the SPA.
+    paths = [path for _, path in mounted]
+    assert paths.index("/api/workspace") < paths.index("/api/web-ai")
+    assert paths.index("/api/web-ai") < paths.index("/api/workspace-clis")
     # The SPA catch-all must stay behind every API route.
     assert mounted[-1][1].startswith("/{full_path")
 

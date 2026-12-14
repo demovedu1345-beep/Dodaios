@@ -56,6 +56,19 @@ async function prepare() {
 }
 
 describe("supervised website bridge", () => {
+  it("opens a saved task through the themed history picker", async () => {
+    vi.mocked(webAiApi.tasks).mockResolvedValueOnce({ tasks: [task] });
+    render(<WebAiBridgePanel />);
+    const picker = await screen.findByRole("combobox", { name: en.web_ai.history });
+    await waitFor(() => expect(picker.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole("option", { name: /Build a calculator/ }));
+    await waitFor(() => expect(webAiApi.task).toHaveBeenCalledWith("task-a"));
+    await waitFor(() => {
+      expect((screen.getByLabelText(en.web_ai.context_preview) as HTMLTextAreaElement).value).toBe(task.prompt);
+    });
+    expect(webAiApi.create).not.toHaveBeenCalled();
+  });
   it("prepares explicit paths, copies exact context, opens a fixed website and requires manual response import", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

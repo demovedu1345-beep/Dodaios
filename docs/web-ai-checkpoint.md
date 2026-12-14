@@ -4,8 +4,8 @@ Updated: December 13, 2026. This is a continuation checkpoint, not a completion 
 
 - Worktree: `D:\workspace\dodaios-web-bridge-implementation`
 - Branch: `codex/web-bridge-implementation`; base `dffc37554` (`origin/main`).
-- Main checkout: `D:\Projects\Dodaios-Clean`; existing modified
-  `scripts/config-soll.json` and untracked `bin/` were left untouched.
+- Main checkout: `D:\Projects\Dodaios-Clean`; existing tracked configuration
+  edits and untracked helper binaries remain unchanged.
 - Delivery ancestry discovery: installed `d2b135b17` is 31 commits ahead of the
   cached `origin/main` base. Existing preservation PR #2 carries that history
   plus 12 later commits. Do not deploy the older feature base over the installed
@@ -64,6 +64,27 @@ Updated: December 13, 2026. This is a continuation checkpoint, not a completion 
   integration remain incomplete; do not claim the whole pipeline is delivered.
 - Resume rule: inspect current `git status` and this checkpoint before proceeding.
   Imported AI text remains quarantined proposals; never execute it automatically.
+
+## December 14 continuation
+
+- Feature commit after retaining installed history: `549093da829c36d65af46c4ae3670f285a227713`.
+  User pushed the branch and launched the official isolated preview.
+- Combined production build passed in 9m3s after the dependency repair; complete
+  bundle was published to the isolated preview, not the regular installation.
+- Regular Electron target confirmed visually: the existing configured app under
+  `D:\Projects\Dodaios-Clean\data\desktop\electron\runtime`. The fresh Dev profile
+  is separate. No onboarding, voice, provider or existing user data was changed.
+- Startup/dispatch/snapshot follow-up: 83 passed. Image contracts: 30 passed with
+  short temporary paths. Updated tool description/schema snapshots are intentional.
+- Broader 358-file run was interrupted to diagnose routine-hook failures. One
+  failure reproduced against unchanged installed source. The test helper now
+  explicitly awaits background delivery completion; all 21 hook contracts pass.
+  Production scheduler code is unchanged. Full selected run still needs completion.
+- Follow-up edits require a host Git commit: assembly isolation, three snapshot
+  files, routine test synchronization and these verification/checkpoint documents.
+- GitHub remains unreachable and Git metadata protected in this session. Done
+  gate explicitly verified nothing. Main delivery and actual website acceptance
+  remain pending; do not describe the whole pipeline as complete.
 
 User preference: maintain concise checkpoints before long work/context loss. The
 session has no remaining-credit meter; checkpoint proactively, never invent a

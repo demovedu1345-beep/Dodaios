@@ -1,6 +1,6 @@
 # Unified Web AI verification
 
-Checked December 13, 2026. Source is in the isolated development worktree.
+Checked December 14, 2026. Source is in the isolated development worktree.
 This report does not claim that the main desktop app contains the feature.
 
 ## Feature matrix
@@ -36,7 +36,11 @@ Results below overlap; they must not be added together as a unique test total.
 | Bridge plus existing surface-security suites before final additions | 192 passed, 2 skipped, 1 failed. Existing live peer-owner lookup returns `unknown` in this sandbox instead of `same`; peer-owner implementation was unchanged. |
 | Existing WebServer documentation/startup assembly checks | 2 passed. This is app construction, not a running desktop acceptance test. |
 | Frontend tests after security updates | 93 passed across panel, browser opener, chat rendering, output rendering and conversation Markdown suites. |
-| Frontend production build | Before the final dependency update: succeeded, 9034 modules, 6m16s; bundle completeness and panel asset verified. Rebuild the combined source after retaining installed history and security updates. Desktop serving remains unverified. |
+| Frontend production build | Combined installed history and dependency repair: TypeScript/Vite succeeded in 9m3s. Complete bundle includes WebAiBridgePanel-BB0PcmUG.js and was published to the isolated preview. Regular desktop serving remains unverified. |
+| Startup isolation and tool contract snapshots | 83 passed together after isolating assembly-test globals and updating the two changed tool contract snapshots. |
+| Existing image handoff contracts | 30 passed using a short Windows temporary path. Earlier failures used paths at the Windows length limit; production image code was unchanged. |
+| Existing routine hook contracts | 21 passed after making the test helper await delivery completion. The original failure also reproduced against installed source. Production shutdown retains its short grace period. |
+| Broader selected regression run | Interrupted after routine-hook failures were reproduced and diagnosed. The selected 358-file run has no complete passing result; rerun before landing. |
 | Dependency repair | User completed npm ci and pinned development-tool installation. Targeted overrides/lockfile now select cross-spawn 7.1.1, DOMPurify 3.5.0 and ws 8.23.0; installed versions verified. |
 | Git whitespace | Passed. |
 | Repository gates | 29 local checks passed with `python -u scripts/ci/run_gates.py --skip shell-bash32`. Bash 3.2 excluded; diff-based privacy and PR gates remain pending. |

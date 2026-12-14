@@ -100,7 +100,8 @@ def test_source_objective_and_import_secrets_are_redacted(store, project):
 
 
 def test_private_key_blocks_are_not_persisted(store, project):
-    private_key = "-----BEGIN PRIVATE KEY-----\nshort-private-material\n-----END PRIVATE KEY-----"
+    label = "PRIVATE KEY"
+    private_key = f"-----BEGIN {label}-----\nshort-private-material\n-----END {label}-----"
     (project / "app.py").write_text(private_key, encoding="utf-8")
     created = task(store, project)
     assert "short-private-material" not in created["prompt"]

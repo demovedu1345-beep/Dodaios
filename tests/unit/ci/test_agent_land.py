@@ -51,8 +51,10 @@ def test_a_refusal_or_an_unreadable_pull_request_never_fails_the_landing():
 
 
 @pytest.mark.parametrize("create_code", [0, 1])
-def test_landing_names_the_pushed_head_without_cli_branch_inference(monkeypatch, create_code):
-    branch = "agent/explicit-head"
+@pytest.mark.parametrize("branch", ["codex/explicit-head", "feature/explicit-head"])
+def test_landing_names_the_pushed_head_without_cli_branch_inference(
+    monkeypatch, create_code, branch
+):
     commands = []
     queued = []
 
@@ -64,6 +66,15 @@ def test_landing_names_the_pushed_head_without_cli_branch_inference(monkeypatch,
             return subprocess.CompletedProcess(cmd, 1, "", "no pull request")
         if cmd[:3] == ["gh", "pr", "create"]:
             assert cmd[cmd.index("--head") + 1] == branch
+            labels = []
+            if branch.startswith(agent_land.agent_integrate.AGENT_BRANCH_PREFIXES):
+                # A repository without custom labels must still accept this PR.
+                assert "--label" not in cmd
+            else:
+                labels = [{"name": cmd[cmd.index("--label") + 1]}]
+            assert agent_land.agent_integrate.eligible(
+                {"headRefName": branch, "baseRefName": "main", "labels": labels}
+            )
             push = ["git", "push", "--set-upstream", "origin", f"HEAD:refs/heads/{branch}"]
             assert push in commands
             return subprocess.CompletedProcess(cmd, create_code, "", "")

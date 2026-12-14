@@ -18,8 +18,8 @@ What it does, in order — and it stops at the first real problem:
    the diff can affect and ``scripts/ci/run_tests_parallel.py`` runs them in
    isolated processes. The full suite runs in CI.
 4. **Push** — Git LFS objects the branch adds go up first (``git lfs push``),
-   then a feature branch gets a pull request labelled ``auto-merge``
-   with GitHub's auto-merge requested: once the CI gate is green GitHub adds
+   then a feature branch gets a pull request (recognized agent branches need
+   no opt-in label) with GitHub's auto-merge requested: once the CI gate is green GitHub adds
    it to the merge queue by itself. The merge train keeps it current.
 
 It never stashes, never force-pushes, and refuses a dirty worktree: the main
@@ -304,10 +304,10 @@ def main(argv: list[str] | None = None) -> int:
         queue_when_green(branch)
         report_gate()
         return 0
-    created = run(
-        ["gh", "pr", "create", "--head", branch, "--fill", "--base", "main",
-         "--label", "auto-merge"]
-    )
+    create_args = ["gh", "pr", "create", "--head", branch, "--fill", "--base", "main"]
+    if not branch.startswith(agent_integrate.AGENT_BRANCH_PREFIXES):
+        create_args += ["--label", agent_integrate.OPT_IN_LABEL]
+    created = run(create_args)
     print(created.stdout + created.stderr)
     if created.returncode != 0:
         return 7

@@ -1,17 +1,41 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { fetchAgentAccounts, fetchAgentUsage, type AgentAccount } from "@/lib/agentAccountsApi";
-import { useEventStore } from "@/store/events";
-import { SubscriptionsTab } from "./SubscriptionsTab";
-import { groupSubscriptions, resetText, windowLength } from "./subscriptionsModel";
+import type { AgentAccount } from "@/lib/agentAccountsApi";
 
-vi.mock("@/lib/agentResetsApi", () => ({ fetchAccountResets: vi.fn(async () => ({
-  status: "unsupported", credits: null, available_count: null, can_redeem: false, usage: null,
-})), consumeAccountReset: vi.fn(), ResetRequestError: class extends Error {} }));
+let fetchAgentAccounts: typeof import("@/lib/agentAccountsApi").fetchAgentAccounts;
+let fetchAgentUsage: typeof import("@/lib/agentAccountsApi").fetchAgentUsage;
+let useEventStore: typeof import("@/store/events").useEventStore;
+let SubscriptionsTab: typeof import("./SubscriptionsTab").SubscriptionsTab;
+let groupSubscriptions: typeof import("./subscriptionsModel").groupSubscriptions;
+let resetText: typeof import("./subscriptionsModel").resetText;
+let windowLength: typeof import("./subscriptionsModel").windowLength;
 
-vi.mock("@/lib/agentAccountsApi", async () => {
-  const actual = await vi.importActual<typeof import("@/lib/agentAccountsApi")>("@/lib/agentAccountsApi");
-  return { ...actual, fetchAgentAccounts: vi.fn(), fetchAgentUsage: vi.fn() };
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/lib/agentResetsApi", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/agentResetsApi")>()),
+    fetchAccountResets: vi.fn(async () => ({
+      status: "unsupported", credits: null, available_count: null, can_redeem: false, usage: null,
+    })),
+    consumeAccountReset: vi.fn(),
+    ResetRequestError: class extends Error {},
+  }));
+
+  vi.doMock("@/lib/agentAccountsApi", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/agentAccountsApi")>("@/lib/agentAccountsApi");
+    return { ...actual, fetchAgentAccounts: vi.fn(), fetchAgentUsage: vi.fn() };
+  });
+
+  ({ fetchAgentAccounts, fetchAgentUsage } = await import("@/lib/agentAccountsApi"));
+  ({ useEventStore } = await import("@/store/events"));
+  ({ SubscriptionsTab } = await import("./SubscriptionsTab"));
+  ({ groupSubscriptions, resetText, windowLength } = await import("./subscriptionsModel"));
+});
+
+afterAll(() => {
+  vi.doUnmock("@/lib/agentResetsApi");
+  vi.doUnmock("@/lib/agentAccountsApi");
+  vi.resetModules();
 });
 
 function account(id: string, platform: string, extra: Partial<AgentAccount> = {}): AgentAccount {

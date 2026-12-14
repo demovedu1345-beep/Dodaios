@@ -716,7 +716,7 @@ _PET_ID_SHAPE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 #: The voice orb itself, the default "look" (docs/looks.md).
 ORB_LOOK_ID = "orb"
 
-#: The SHAPE of a look id (``dodaios.ui.looks.manifest.LOOK_ID_RE``) or "orb".
+#: The SHAPE of a look id (``dodaios.looks.manifest.LOOK_ID_RE``) or "orb".
 _LOOK_ID_SHAPE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 
 
@@ -1496,9 +1496,8 @@ class UIConfig(BaseModel):
     # ENV variable carrying the process-scoped UI bootstrap token (exchanged for an HttpOnly cookie
     # by AuthGate).
     auth_token_env: str = "JARVIS_UI_TOKEN"  # noqa: S105 — env var NAME, not a secret
-    # Browser lock: True asks for the Control Key even on loopback. A headerless L4 tunnel on the
-    # same machine looks local, so whoever forwards the port must turn this ON
-    # (surface_security.open_access_granted).
+    # Browser lock: True requires Control Key even on loopback (L4 tunnels look local;
+    # surface_security.open_access_granted).
     require_browser_login: bool = False
     # Overlay style: "jarvis_bar" (default), "voice_orb" or "none"; old pet styles load as the bar.
     orb_style: str = "jarvis_bar"
@@ -1509,18 +1508,18 @@ class UIConfig(BaseModel):
     # sanitizes corruption.
     bar_size_scale: float = 1.0
     # Follow the mouse across monitors, keeping the SAME relative spot; hosts without per-monitor
-    # geometry stay single-monitor (dodaios/ui/dodaiosbar/interaction.py).
+    # geometry stay single-monitor (dodaios/desktop_shell/bar_placement.py).
     bar_follow_cursor_monitor: bool = True
     # Active pet (docs/pets.md): built-in or user-created ``u...`` id. A missing id falls back where
     # it is resolved; the validator sanitizes only the SHAPE. Old desktop-pet keys are ignored
     # extras.
     pet_id: str = DEFAULT_PET_ID
-    # In-app look where the voice orb sits (docs/looks.md): "orb" or a look id; a missing look falls
-    # back to the orb.
+    # In-app voice orb look (docs/looks.md): "orb" or a look id (fallback: orb).
     look_id: str = ORB_LOOK_ID
-    # Remembered "open with" choice for Outputs artifacts ("default", "browser" or an editor key);
-    # empty = ask.
+    # Remembered artifact opener ("default", "browser", or editor key); empty asks.
     preferred_opener: str = ""
+    # Approved Chrome --profile-directory or display name; empty uses Local State.
+    chrome_profile: str = ""
 
     @field_validator("orb_style", mode="before")
     @classmethod
@@ -2328,8 +2327,8 @@ class DictationConfig(BaseModel):
 
     #: Too short and the app has not read the clipboard yet.
     paste_delay_after_ms: int = Field(default=120, ge=0, le=2000)
-
     restore_clipboard: bool = True
+    sound: bool = True  # A cue at recording start and stop; ``[ui].sound_effects`` mutes it too.
 
     #: Remove fillers with the deterministic rules in ``dodaios.dictation.cleanup``; no model call.
     remove_fillers: bool = True

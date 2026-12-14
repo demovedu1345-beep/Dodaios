@@ -41,17 +41,39 @@ describe("CallWindow (docked voice call card)", () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows the native call speaker and advances an estimated word boundary in place", () => {
+    useEventStore.setState({ voiceState: "speaking", transcription: "", assistantName: "Dodaios" });
+    const caption = { id: "live:call:a0", ts: 1, who: "assistant" as const, text: "Seven plus five", estimatedSpokenChars: 0 };
+    useHomeStore.setState({ transcript: [caption], liveReply: "", callProblem: null });
+    render(<CallWindow />);
+    expect(screen.getByTestId("call-speaker-name").textContent).toBe("Dodaios");
+    expect(screen.getByTestId("unspoken-part").textContent).toBe(caption.text);
+    act(() => useHomeStore.setState({ transcript: [{ ...caption, estimatedSpokenChars: 5 }] }));
+    expect(screen.getByTestId("spoken-part").textContent).toBe("Seven");
+    expect(screen.getByTestId("unspoken-part").textContent).toBe(" plus five");
+  });
+
+  it("shows the assistant thinking while the question is still attributed to the user", () => {
+    useEventStore.setState({ voiceState: "thinking" });
+    useHomeStore.setState({ transcript: [{ id: "u", ts: 1, who: "user", text: "How many?" }] });
+    render(<CallWindow />);
+    expect(screen.getByTestId("call-speaker-name").textContent).toBe("Dodaios");
+    expect(screen.getByTestId("transcript-line").textContent).toContain("You:");
+    expect(screen.getByTestId("call-window").dataset.state).toBe("thinking");
+  });
+
   it("shows nothing without a call", () => {
     render(<CallWindow />);
     expect(screen.queryByTestId("call-window")).toBeNull();
   });
 
-  it("opens cleanly with timer and header controls as soon as a call connects, without background glow", () => {
+  it("opens cleanly with header controls and no background glow while connecting, then reveals the timer once connected", () => {
     useEventStore.setState({ voiceState: "connecting" });
-    render(<CallWindow />);
+    const { rerender } = render(<CallWindow />);
     const call = screen.getByTestId("call-window");
     expect(within(call).getByTestId("call-speaker-name").textContent).toBe("Dodaios");
-    expect(within(call).getByTestId("call-timer").textContent).toBe("0:00");
+    expect(within(call).queryByTestId("call-timer")).toBeNull();
+    expect(within(call).getByTestId("call-status").className).toContain("sr-only");
     expect(within(call).queryByTestId("call-aurora")).toBeNull();
     expect(within(call).queryByTestId("voice-glow")).toBeNull();
     expect(within(call).getByTestId("call-waiting")).toBeTruthy();
@@ -61,6 +83,14 @@ describe("CallWindow (docked voice call card)", () => {
     }
     // A call that is still connecting cannot be hung up twice.
     expect((within(call).getByTestId("call-hang-up") as HTMLButtonElement).disabled).toBe(true);
+
+    // Once connected, the elapsed timer appears cleanly beside the speaker name.
+    act(() => {
+      useEventStore.setState({ voiceState: "listening" });
+    });
+    rerender(<CallWindow />);
+    expect(within(call).getByTestId("call-timer").textContent).toBe("0:00");
+    expect((within(call).getByTestId("call-hang-up") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("says what the call is doing", () => {

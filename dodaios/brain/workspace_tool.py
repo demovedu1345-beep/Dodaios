@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from dodaios.core.agent_brief import AGENT_BRIEF_RULE
-from dodaios.core.protocols import ExecutionContext, ToolResult, WorkspaceOrchestrationGateway
+from dodaios.core.protocols import (
+    ExecutionContext,
+    RiskTier,
+    ToolResult,
+    WorkspaceOrchestrationGateway,
+)
 from dodaios.core.workspace_view import VIEW_CHAT, VIEW_GRID
 
 
@@ -43,7 +48,9 @@ def _point_at_jarvis_agent(args: dict, result: dict) -> dict:
 
 
 # Actions that only look. ``watch`` is not one: it arranges a later report.
-_READS = frozenset({"status", "inspect", "resolve", "context", "observe", "find"})
+_READS = frozenset({
+    "status", "inspect", "resolve", "context", "observe", "find", "web_tasks", "web_task",
+})
 
 
 class WorkspaceOrchestrationTool:
@@ -51,9 +58,15 @@ class WorkspaceOrchestrationTool:
     # Handing a task to the user's own coding agent is Jarvis's job, not an
     # outward act: it runs without a spoken "shall I send it?" and is logged
     # (live 2026-10-01: the user asked three times and was still asked back).
-    risk_tier = "monitor"
+    risk_tier: RiskTier = "monitor"
     is_action_tool = True
     description = (
+        "For a supervised website task use web_prepare with workspace_id, web_provider and "
+        "prompt. This prepares local context only; the person reviews and submits it through "
+        "Workspace Web AI. approved_files requires explicit user approval; omit it to prepare "
+        "only the objective. Never infer permission to share source files. web_tasks lists "
+        "handoffs in a workspace; web_task reads one by web_task_id. These actions never "
+        "submit website messages, read website responses or start a coding agent. "
         "When the user says 'agent' alone, they mean an IDE chat thread or terminal pane. "
         "For chat, pass Fast as speed, separate from model and effort. "
         "The user's named Dodaios agents (a Scout, a Gmail agent) are not panes: use "
@@ -133,6 +146,9 @@ class WorkspaceOrchestrationTool:
                     "restart",
                     "close",
                     "fork",
+                    "web_prepare",
+                    "web_tasks",
+                    "web_task",
                 ],
             },
             **{
@@ -153,6 +169,23 @@ class WorkspaceOrchestrationTool:
                     "respond: the answer to type. " + AGENT_BRIEF_RULE
                 ),
             },
+            "web_provider": {
+                "type": "string",
+                "enum": ["chatgpt_web", "gemini_web"],
+                "description": "web_prepare: the website provider explicitly selected by the user.",
+            },
+            "web_task_id": {
+                "type": "string", "description": "web_task: persisted handoff task ID.",
+            },
+            "approved_files": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {"type": "string"},
+                "description": (
+                    "web_prepare: exact relative source paths explicitly approved for sharing."
+                ),
+            },
+            "expected_output": {"type": "string", "maxLength": 4000},
             "image_refs": {
                 "type": "array",
                 "maxItems": 20,
@@ -303,6 +336,8 @@ class WorkspaceOrchestrationTool:
         self.gateway = gateway
 
     def risk_tier_for_args(self, args: dict) -> str:
+        if args.get("action") == "web_prepare" and args.get("approved_files"):
+            return "ask"
         return "safe" if args.get("action") in _READS else "monitor"
 
     def read_only_for_args(self, args: dict) -> bool:
@@ -357,9 +392,13 @@ class WorkspaceOrchestrationTool:
             voice_call_id=str(ctx.config.get("live_session_id") or ""),
         ))
         try:
+            handoff_approval = (
+                {"_web_ai_files_approved": ctx.approved_by == "user"}
+                if args.get("action") == "web_prepare" else {}
+            )
             result = await run_workspace(
                 self.gateway,
-                {**args, "_image_scope": scope,
+                {**args, **handoff_approval, "_image_scope": scope,
                  # What the person said, for a caller without a chat turn (a
                  # voice call): the brief check reads it (``dodaios.briefs``).
                  **({"_person_words": ctx.user_utterance} if ctx.user_utterance else {}),

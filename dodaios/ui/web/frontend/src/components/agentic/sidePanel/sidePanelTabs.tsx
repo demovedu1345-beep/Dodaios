@@ -24,6 +24,10 @@ const FileTab = lazy(() =>
   import("./file/FileTab").then((module) => ({ default: module.FileTab })),
 );
 
+const WebAiBridgePanel = lazy(() =>
+  import("./WebAiBridgePanel").then((module) => ({ default: module.WebAiBridgePanel })),
+);
+
 /** One function the side panel can show. */
 export interface SidePanelTabDef {
   id: SidePanelTabId;
@@ -51,6 +55,14 @@ export interface SidePanelTabDef {
  * it up from there.
  */
 export const SIDE_PANEL_TABS: readonly SidePanelTabDef[] = [
+  {
+    id: "web-ai",
+    labelKey: "ide_side_panel.tabs.web_ai",
+    icon: Globe,
+    shortcut: "W",
+    render: () => <Suspense fallback={null}><WebAiBridgePanel /></Suspense>,
+    keepAlive: true,
+  },
   {
     id: "browser",
     labelKey: "ide_side_panel.tabs.browser",

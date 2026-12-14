@@ -1,19 +1,39 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const wsFakes = vi.hoisted(() => ({ mintWsTicket: vi.fn(async () => null) }));
-vi.mock("./ws", () => ({ mintWsTicket: wsFakes.mintWsTicket }));
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  BrowserSpeechFallback,
-  browserRealtimeSupportIssue,
-  buildAudioSocketUrl,
-  RealtimeAudioClient,
-  RealtimeWebRtcTransport,
-  StreamingPcm16Resampler,
-} from "./realtimeAudio";
-import { TimedPcmQueue } from "./playbackTimeline";
-import { readTimedSpeechPlayback } from "./speechPlayback";
-import { registerRealtimeAudioPreparation } from "./realtimeAudioPreparation";
-import { resetConnectBudgetForTests } from "./connectBudget";
+const wsFakes = { mintWsTicket: vi.fn(async () => null) };
+
+let BrowserSpeechFallback: typeof import("./realtimeAudio").BrowserSpeechFallback;
+let browserRealtimeSupportIssue: typeof import("./realtimeAudio").browserRealtimeSupportIssue;
+let buildAudioSocketUrl: typeof import("./realtimeAudio").buildAudioSocketUrl;
+let RealtimeAudioClient: typeof import("./realtimeAudio").RealtimeAudioClient;
+let RealtimeWebRtcTransport: typeof import("./realtimeAudio").RealtimeWebRtcTransport;
+let StreamingPcm16Resampler: typeof import("./realtimeAudio").StreamingPcm16Resampler;
+let TimedPcmQueue: typeof import("./playbackTimeline").TimedPcmQueue;
+let readTimedSpeechPlayback: typeof import("./speechPlayback").readTimedSpeechPlayback;
+let registerRealtimeAudioPreparation: typeof import("./realtimeAudioPreparation").registerRealtimeAudioPreparation;
+let resetConnectBudgetForTests: typeof import("./connectBudget").resetConnectBudgetForTests;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("./ws", () => ({ mintWsTicket: wsFakes.mintWsTicket }));
+  ({
+    BrowserSpeechFallback,
+    browserRealtimeSupportIssue,
+    buildAudioSocketUrl,
+    RealtimeAudioClient,
+    RealtimeWebRtcTransport,
+    StreamingPcm16Resampler,
+  } = await import("./realtimeAudio"));
+  ({ TimedPcmQueue } = await import("./playbackTimeline"));
+  ({ readTimedSpeechPlayback } = await import("./speechPlayback"));
+  ({ registerRealtimeAudioPreparation } = await import("./realtimeAudioPreparation"));
+  ({ resetConnectBudgetForTests } = await import("./connectBudget"));
+});
+
+afterAll(() => {
+  vi.doUnmock("./ws");
+  vi.resetModules();
+});
 
 class FakePort {
   onmessage: ((event: MessageEvent) => void) | null = null;
@@ -135,6 +155,28 @@ class FakeWebSocket {
     this.readyState = 3;
     this.onclose?.({ code: 1000, reason: "" } as CloseEvent);
   });
+}
+
+const windowPropertyRestorers: Array<() => void> = [];
+
+function overrideWindowProperty(key: string, value: unknown): void {
+  const original = Object.getOwnPropertyDescriptor(window, key);
+  Object.defineProperty(window, key, {
+    configurable: true,
+    writable: true,
+    enumerable: true,
+    value,
+  });
+  windowPropertyRestorers.push(() => {
+    if (original) Object.defineProperty(window, key, original);
+    else Reflect.deleteProperty(window, key);
+  });
+}
+
+function restoreWindowProperties(): void {
+  while (windowPropertyRestorers.length > 0) {
+    windowPropertyRestorers.pop()?.();
+  }
 }
 
 function installVoiceBrowserFakes() {
@@ -662,13 +704,7 @@ describe("realtime audio client", () => {
     // real-clock case behind a token refill timestamp from the future.
     resetConnectBudgetForTests();
     FakeAudioContext.voices = [];
-    vi.stubGlobal("window", {
-      location: { protocol: "https:", host: "app.example", hostname: "app.example" },
-      __JARVIS_TOKEN: "tok",
-      isSecureContext: true,
-      setTimeout: globalThis.setTimeout,
-      clearTimeout: globalThis.clearTimeout,
-    });
+    overrideWindowProperty("isSecureContext", true);
     FakePeerConnection.instances = [];
     FakePeerConnection.offerSdp = "offer-sdp";
     FakeWebSocket.instances = [];
@@ -676,18 +712,18 @@ describe("realtime audio client", () => {
     wsFakes.mintWsTicket.mockClear();
   });
 
-  afterEach(() => { resetConnectBudgetForTests(); vi.unstubAllGlobals(); });
+  afterEach(() => {
+    restoreWindowProperties();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetConnectBudgetForTests();
+  });
 
   it("closes prepared local audio after microphone denial without opening a billed socket", async () => {
     installVoiceBrowserFakes();
     vi.stubGlobal("Audio", class { play = async () => undefined; pause = () => undefined; });
-    const events = new EventTarget();
-    Object.assign(window, {
-      addEventListener: events.addEventListener.bind(events),
-      removeEventListener: events.removeEventListener.bind(events),
-    });
     vi.useFakeTimers();
-    Object.assign(window, { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
     const dispose = registerRealtimeAudioPreparation();
     try {
       await vi.advanceTimersByTimeAsync(501);
@@ -710,7 +746,6 @@ describe("realtime audio client", () => {
   it.each(["resume", "worklet"])("bounds a hung local %s after permission and ignores late completion", async stalled => {
     const { track } = installVoiceBrowserFakes();
     vi.useFakeTimers();
-    Object.assign(window, { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
     let finish!: () => void;
     const pending = new Promise<undefined>(resolve => { finish = () => resolve(undefined); });
     vi.stubGlobal("AudioContext", class extends FakeAudioContext {
@@ -749,7 +784,6 @@ describe("realtime audio client", () => {
         : vi.fn(async () => { throw new TypeError("Unsupported microphone descriptor"); }),
     } });
     vi.useFakeTimers();
-    Object.assign(window, { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
     let grant!: (stream: MediaStream) => void;
     vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementation(() => new Promise(resolve => { grant = resolve; }));
     const client = new RealtimeAudioClient({}, { requiresWebRtcOffer: true });
@@ -774,7 +808,6 @@ describe("realtime audio client", () => {
     const { track } = installVoiceBrowserFakes();
     Object.assign(navigator, { permissions: { query: vi.fn(async () => ({ state: "granted" })) } });
     vi.useFakeTimers();
-    Object.assign(window, { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
     let grant!: (stream: MediaStream) => void;
     vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementation(() => new Promise(resolve => { grant = resolve; }));
     const client = new RealtimeAudioClient({}, { requiresWebRtcOffer: true });
@@ -793,7 +826,6 @@ describe("realtime audio client", () => {
   it.each(["timeout", "stop"])("settles %s even when native audio close never settles", async action => {
     const { track } = installVoiceBrowserFakes();
     vi.useFakeTimers();
-    Object.assign(window, { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
     let finishResume!: () => void, finishClose!: () => void;
     const resume = new Promise<undefined>(resolve => { finishResume = () => resolve(undefined); });
     const close = new Promise<undefined>(resolve => { finishClose = () => resolve(undefined); });
@@ -1023,21 +1055,35 @@ describe("realtime audio client", () => {
   });
 
   it("builds a token-free wss /ws/audio URL", () => {
+    overrideWindowProperty("location", {
+      protocol: "https:",
+      host: "app.example",
+      hostname: "app.example",
+      origin: "https://app.example",
+      href: "https://app.example/",
+    });
     expect(buildAudioSocketUrl()).toBe("wss://app.example/ws/audio");
   });
 
   it("builds a token-free localhost audio URL", () => {
-    vi.stubGlobal("window", {
-      location: {
-        protocol: "http:",
-        host: "localhost:47821",
-        hostname: "localhost",
-      },
+    overrideWindowProperty("location", {
+      protocol: "http:",
+      host: "localhost:47821",
+      hostname: "localhost",
+      origin: "http://localhost:47821",
+      href: "http://localhost:47821/",
     });
     expect(buildAudioSocketUrl()).toBe("ws://localhost:47821/ws/audio");
   });
 
   it("carries a one-time handshake ticket when one was minted (BUG-065)", () => {
+    overrideWindowProperty("location", {
+      protocol: "https:",
+      host: "app.example",
+      hostname: "app.example",
+      origin: "https://app.example",
+      href: "https://app.example/",
+    });
     // The long-lived session token must still never appear in a socket URL;
     // only the consumable short-TTL ticket may ride along for WebKit engines.
     expect(buildAudioSocketUrl("one-time-abc")).toBe(
@@ -1047,13 +1093,13 @@ describe("realtime audio client", () => {
   });
 
   it("rejects browser microphone capture outside a secure context", () => {
-    vi.stubGlobal("window", { isSecureContext: false });
+    overrideWindowProperty("isSecureContext", false);
 
     expect(browserRealtimeSupportIssue()).toBe("secure_context");
   });
 
   it("reports missing microphone and AudioWorklet capabilities separately", () => {
-    vi.stubGlobal("window", { isSecureContext: true });
+    overrideWindowProperty("isSecureContext", true);
     vi.stubGlobal("navigator", {});
     expect(browserRealtimeSupportIssue()).toBe("microphone_unavailable");
 
@@ -1475,4 +1521,79 @@ describe("realtime audio client", () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith("ended");
   });
+
+  it("settles host-only ICE gathering quickly after the first candidate instead of stalling", async () => {
+    vi.useFakeTimers();
+    try {
+      class GatheringPeer extends FakePeerConnection {
+        iceGatheringState: RTCIceGatheringState = "gathering";
+      }
+      vi.stubGlobal("RTCPeerConnection", GatheringPeer);
+      const transport = new RealtimeWebRtcTransport();
+      const offerPromise = transport.createOffer();
+      // Let createOffer() and setLocalDescription() settle so waitForIceGathering binds listeners.
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      const peer = FakePeerConnection.instances[0];
+      let resolved = false;
+      void offerPromise.then(() => {
+        resolved = true;
+      });
+      const candidateEvent = new Event("icecandidate") as Event & { candidate: unknown };
+      candidateEvent.candidate = { candidate: "candidate:1 1 udp 2122260223 192.168.1.2 50000 typ host" };
+      peer.events.dispatchEvent(candidateEvent);
+      await vi.advanceTimersByTimeAsync(39);
+      expect(resolved).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(offerPromise).resolves.toBe("offer-sdp");
+      transport.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("completes ICE gathering immediately on null end-of-candidates", async () => {
+    vi.useFakeTimers();
+    try {
+      class GatheringPeer extends FakePeerConnection {
+        iceGatheringState: RTCIceGatheringState = "gathering";
+      }
+      vi.stubGlobal("RTCPeerConnection", GatheringPeer);
+      const transport = new RealtimeWebRtcTransport();
+      const offerPromise = transport.createOffer();
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      const peer = FakePeerConnection.instances[0];
+      const doneEvent = new Event("icecandidate") as Event & { candidate: null };
+      doneEvent.candidate = null;
+      peer.events.dispatchEvent(doneEvent);
+      await expect(offerPromise).resolves.toBe("offer-sdp");
+      transport.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps stalled host-only ICE gathering at 250 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      class GatheringPeer extends FakePeerConnection {
+        iceGatheringState: RTCIceGatheringState = "gathering";
+      }
+      vi.stubGlobal("RTCPeerConnection", GatheringPeer);
+      const transport = new RealtimeWebRtcTransport();
+      const offerPromise = transport.createOffer();
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      let resolved = false;
+      void offerPromise.then(() => {
+        resolved = true;
+      });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(resolved).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(offerPromise).resolves.toBe("offer-sdp");
+      transport.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+

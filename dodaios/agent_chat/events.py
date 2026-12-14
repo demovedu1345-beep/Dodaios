@@ -11,6 +11,11 @@ Kinds (``payload`` keys in brackets):
 ``agent_message``      [IncomingMessage fields] — trusted internal sender, initially queued
 ``agent_message_status`` [message_id, status, turn_id, error] — durable delivery receipt
 ``user_message``       [text]                          — the person's turn
+``memories_used``      [turn_id, lines]                — the long-term memory lines
+                        that were in the prompt for this message, exactly as
+                        sent (``"- ..."``). ``lines`` is empty when the lookup
+                        attached nothing. Absent on messages from before this
+                        was recorded, and on turns that do not recall.
 ``turn_started``       [turn_id, provider, model, effort, runner]
 ``text_delta``         [turn_id, message_id, text]     — live only, never stored
 ``assistant_text``     [turn_id, message_id, text]     — the finished block
@@ -82,6 +87,8 @@ Kinds (``payload`` keys in brackets):
                         auto | manual; one ``call_id`` per compaction
 ``turn_finished``      [turn_id, status, duration_ms, usage, error, cost_usd]
                         status: done | cancelled | error
+``turn_resumed``       [turn_id] — live only: a remote/cloud turn whose earlier
+                        restart record was superseded resumed streaming live
 ``session_updated``    [title?, provider?, model?, effort?, cwd?, permission_mode?,
                         build_mode?, reported?] — ``reported``: the CLI named the model it
                         already runs on (``thread_model.py``); the thread did not switch
@@ -104,8 +111,9 @@ reads the list from the call's input and draws it as a checklist
 as a notification instead of a call is told as one (:func:`plan_update_events`).
 
 ``text_delta`` / ``reasoning_delta`` / ``reasoning_started`` / ``usage_delta`` /
-``subagent_progress`` are the transient kinds: the finished block carries the whole text and the
-``turn_finished`` event the whole usage, so the log never stores token dust.
+``subagent_progress`` / ``turn_resumed`` are the transient kinds: the finished
+block carries the whole text and the ``turn_finished`` event the whole usage, so
+the log never stores token dust.
 """
 
 from __future__ import annotations
@@ -114,7 +122,14 @@ import time
 from typing import Any, Final
 
 TRANSIENT_KINDS: Final[frozenset[str]] = frozenset(
-    {"text_delta", "reasoning_delta", "reasoning_started", "usage_delta", "subagent_progress"}
+    {
+        "text_delta",
+        "reasoning_delta",
+        "reasoning_started",
+        "usage_delta",
+        "subagent_progress",
+        "turn_resumed",
+    }
 )
 
 

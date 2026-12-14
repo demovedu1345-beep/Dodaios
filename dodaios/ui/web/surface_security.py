@@ -994,7 +994,16 @@ class SurfaceSecurity:
         rule below). It is scoped to one path because it grants less: the agent
         ecosystem, never the rest of the Control API or the UI routes.
         """
-        if str(scope.get("path", "") or "").rstrip("/") != self._MCP_AGENT_SURFACE_PATH:
+        path = str(scope.get("path", "") or "").rstrip("/")
+        if path == "/api/web-ai/mcp":
+            try:
+                from dodaios.web_ai.mcp import default_grants
+
+                return default_grants().verify(bearer) is not None
+            except Exception:  # broad-except: credential-boundary failures must deny access
+                log.debug("surface security: Web AI grant check failed", exc_info=True)
+                return False
+        if path != self._MCP_AGENT_SURFACE_PATH:
             return False
         try:
             from dodaios.mcp.agents import tokens

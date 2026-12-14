@@ -107,6 +107,11 @@ def headers(token, delivery="delivery-1"):
 
 async def drain(scheduler):
     await scheduler._drain_hooks()
+    # Shutdown has a short production grace period, not a completion guarantee.
+    # Slow file I/O must not let assertions race the delivery's final writes.
+    pending = tuple(scheduler._runner_tasks)
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=30)
     await scheduler.shutdown()
 
 

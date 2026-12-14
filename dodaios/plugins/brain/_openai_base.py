@@ -17,8 +17,9 @@ from typing import Any
 import httpx
 
 from dodaios.brain.stream_markup import StreamMarkupFilter
-from dodaios.core.tools_rejection import tools_rejection_hint
 from dodaios.core.protocols import BrainDelta, BrainMessage, BrainRequest
+from dodaios.core.tool_call_ids import reserve_tool_call_id
+from dodaios.core.tools_rejection import tools_rejection_hint
 
 from . import _agent_profile
 
@@ -31,6 +32,23 @@ log = logging.getLogger(__name__)
 #: stall guard) while connect stays at 5 s so a dead endpoint fast-fails and the
 #: chain moves on (Wave-3 latency fix).
 CLIENT_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=30.0)
+
+
+def openai_timeout(timeout: Any = CLIENT_TIMEOUT) -> Any:
+    """Convert an ``httpx.Timeout`` to the ``Timeout`` class the ``openai`` SDK expects."""
+    try:
+        from openai import Timeout
+    except ImportError as exc:
+        log.debug("openai SDK not installed; keeping httpx timeout: %s", exc)
+        return timeout
+    if isinstance(timeout, Timeout):
+        return timeout
+    return Timeout(
+        connect=timeout.connect,
+        read=timeout.read,
+        write=timeout.write,
+        pool=timeout.pool,
+    )
 
 
 _STREAM_OPTIONS_WARNING_EMITTED = False
@@ -90,6 +108,44 @@ def _tool_output_text(message: BrainMessage) -> str:
     return json.dumps(content, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+def _openai_assistant_tool_entry(
+    blocks: list[Any],
+    name_map: dict[str, str],
+    taken: set[str],
+    assistant_tool_call_extra_content: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Convert an assistant block list (text + tool_use) to an OpenAI message dict."""
+    text_parts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            text_parts.append(block.get("text", ""))
+        elif block.get("type") == "tool_use":
+            original_name = str(block.get("name") or "")
+            tool_calls.append({
+                "id": block.get("id", ""),
+                "type": "function",
+                "function": {
+                    "name": _resolve_openai_wire_name(original_name, name_map, taken),
+                    "arguments": json.dumps(
+                        block.get("input", {}), ensure_ascii=False, separators=(",", ":")
+                    ),
+                },
+            })
+    if tool_calls and assistant_tool_call_extra_content:
+        # Gemini 3 validates a thought signature on the first call in
+        # each reconstructed assistant tool step. Other compatible
+        # providers leave this unset. The caller owns the provider-
+        # specific payload; this shared adapter only preserves it.
+        tool_calls[0]["extra_content"] = assistant_tool_call_extra_content
+    entry: dict[str, Any] = {"role": "assistant", "content": "\n".join(text_parts) or None}
+    if tool_calls:
+        entry["tool_calls"] = tool_calls
+    return entry
+
+
 def _to_openai_messages(
     messages: tuple[BrainMessage, ...],
     system_extra: str | None,
@@ -116,6 +172,8 @@ def _to_openai_messages(
     if system_parts:
         out.append({"role": "system", "content": "\n\n".join(system_parts)})
 
+    name_map = dict(tool_name_map or {})
+    taken = set(name_map.values())
     vision_drop_warned = False
     for m in messages:
         if m.role == "system":
@@ -130,39 +188,11 @@ def _to_openai_messages(
             continue
 
         if m.role == "assistant" and isinstance(m.content, list):
-            # Assistant with tool calls
-            text_parts: list[str] = []
-            tool_calls: list[dict[str, Any]] = []
-            for block in m.content:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "text":
-                    text_parts.append(block.get("text", ""))
-                elif block.get("type") == "tool_use":
-                    original_name = block.get("name", "")
-                    tool_calls.append({
-                        "id": block.get("id", ""),
-                        "type": "function",
-                        "function": {
-                            "name": (tool_name_map or {}).get(
-                                original_name,
-                                original_name,
-                            ),
-                            "arguments": json.dumps(
-                                block.get("input", {}), ensure_ascii=False, separators=(",", ":")
-                            ),
-                        },
-                    })
-            if tool_calls and assistant_tool_call_extra_content:
-                # Gemini 3 validates a thought signature on the first call in
-                # each reconstructed assistant tool step. Other compatible
-                # providers leave this unset. The caller owns the provider-
-                # specific payload; this shared adapter only preserves it.
-                tool_calls[0]["extra_content"] = assistant_tool_call_extra_content
-            entry: dict[str, Any] = {"role": "assistant", "content": "\n".join(text_parts) or None}
-            if tool_calls:
-                entry["tool_calls"] = tool_calls
-            out.append(entry)
+            out.append(
+                _openai_assistant_tool_entry(
+                    m.content, name_map, taken, assistant_tool_call_extra_content
+                )
+            )
             continue
 
         # user | assistant (with string content)
@@ -238,6 +268,34 @@ def _sanitize_openai_function_name(name: str, taken: set[str]) -> str:
         cleaned = base[: _OAI_NAME_MAXLEN - len(suffix)] + suffix
         i += 1
     return cleaned
+
+
+def _resolve_openai_wire_name(
+    original_name: str,
+    name_map: dict[str, str],
+    taken: set[str],
+) -> str:
+    """Return a wire-safe OpenAI function name, caching new historical names."""
+    if original_name not in name_map:
+        safe = _sanitize_openai_function_name(original_name, taken)
+        name_map[original_name] = safe
+        taken.add(safe)
+    return name_map[original_name]
+
+
+def _extend_openai_name_map_from_messages(
+    name_map: dict[str, str],
+    messages: tuple[BrainMessage, ...],
+) -> dict[str, str]:
+    """Include historical tool_use names (deferred tools, tool-less rounds) in ``name_map``."""
+    taken = set(name_map.values())
+    for message in messages:
+        if message.role != "assistant" or not isinstance(message.content, list):
+            continue
+        for block in message.content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                _resolve_openai_wire_name(str(block.get("name") or ""), name_map, taken)
+    return name_map
 
 
 def _openai_tool_name_map(tools: tuple[dict[str, Any], ...]) -> dict[str, str]:
@@ -565,7 +623,7 @@ async def stream_complete(
     # tool history. Otherwise an MCP name such as ``github/search`` succeeds in
     # the first round, then makes the provider reject the second-round history.
     # (Token-limit param note: see _create_with_token_param_retry below.)
-    name_map = _openai_tool_name_map(req.tools) if req.tools else {}
+    name_map = _extend_openai_name_map_from_messages(_openai_tool_name_map(req.tools), req.messages)
     messages = _to_openai_messages(
         req.messages,
         req.system,
@@ -585,7 +643,7 @@ async def stream_complete(
     # model thinking, a local server prefilling); the client's voice-tuned
     # read timeout would cut it off. Unset for every other caller.
     if (timeout := _agent_profile.http_timeout()) is not None:
-        kwargs["timeout"] = timeout
+        kwargs["timeout"] = openai_timeout(timeout)
     # stream_options only exists since openai>=1.30. On old SDKs (e.g. 1.10)
     # the unconditional call would raise a TypeError and crash the plugin
     # chain with "AsyncCompletions.create() got an unexpected keyword argument"
@@ -712,7 +770,8 @@ async def stream_complete(
         raise RuntimeError("openai stream creation retry loop exhausted")
     def _completed_calls() -> list[dict[str, Any]]:
         calls = []
-        for position, (key, buf) in enumerate(tool_buffer.items()):
+        round_ids: set[str] = set()
+        for buf in tool_buffer.values():
             try:
                 parsed = json.loads(buf["arguments"]) if buf["arguments"] else {}
             except json.JSONDecodeError as exc:
@@ -721,9 +780,8 @@ async def stream_complete(
                 ) from exc
             if not isinstance(parsed, dict):
                 raise ValueError("The provider returned non-object tool arguments.")
-            fallback_id = f"call_{key}" if isinstance(key, int) else f"call_{position}"
             calls.append({
-                "id": buf["id"] or fallback_id,
+                "id": reserve_tool_call_id(buf["id"], round_ids),
                 "name": reverse_name_map.get(buf["name"], buf["name"]),
                 "input": parsed,
             })

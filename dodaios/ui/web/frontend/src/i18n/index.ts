@@ -128,6 +128,7 @@ export function loadUiLocale(lang: UiLanguage): Promise<void> {
  * that cares waits for `ready` before it paints.
  */
 export type LocaleChunk =
+  | "web_ai"
   | "chat_tools"
   | "marketplace"
   | "local_models"
@@ -141,6 +142,7 @@ export type LocaleChunk =
   | "memory"
   | "self_build"
   | "self_improvement"
+  | "learning_book"
   | "folio"
   | "factory"
   | "trust"
@@ -189,6 +191,13 @@ function voiceLocale(lang: UiLanguage): () => Promise<unknown> {
 }
 
 const CHUNK_LOADERS: Record<LocaleChunk, Record<UiLanguage, () => Promise<unknown>>> = {
+  web_ai: {
+    en: () => import("./locales/web_ai/en.json"),
+    de: () => import("./locales/web_ai/de.json"),
+    es: () => import("./locales/web_ai/es.json"),
+    pt: () => import("./locales/web_ai/pt.json"),
+    zh: () => import("./locales/web_ai/zh.json"),
+  },
   chat_tools: {
     en: () => import("./locales/chat_tools/en.json"),
     de: () => import("./locales/chat_tools/de.json"),
@@ -303,6 +312,14 @@ const CHUNK_LOADERS: Record<LocaleChunk, Record<UiLanguage, () => Promise<unknow
     es: () => import("./locales/self_improvement/es.json"),
     zh: () => import("./locales/self_improvement/zh.json"),
     pt: () => import("./locales/self_improvement/pt.json"),
+  },
+  // The learning book: one page over the four learning loops, opened from its nav row.
+  learning_book: {
+    en: () => import("./locales/learning_book/en.json"),
+    de: () => import("./locales/learning_book/de.json"),
+    es: () => import("./locales/learning_book/es.json"),
+    zh: () => import("./locales/learning_book/zh.json"),
+    pt: () => import("./locales/learning_book/pt.json"),
   },
   // Folio: the proposals, runs and reviews of the build loop, opened from its rail icon.
   folio: {

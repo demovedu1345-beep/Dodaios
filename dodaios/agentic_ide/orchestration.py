@@ -2117,12 +2117,12 @@ class WorkspaceOrchestrator:
 
         # A thread's result reaches the conversation over the same bus as a pane's.
         self.threads.publish = self.publish
-        if action == "brief_kit":
-            # What a brief writer should know before it writes. A read: it
-            # creates nothing and sends nothing, so none of the gates below
-            # (new panes only, claimed creations) apply to it.
-            self.threads.service()
-            return await self._brief_kit(args)
+        if action in {"brief_kit", "web_prepare", "web_tasks", "web_task"}:
+            # Preparing context creates no coding agent and submits nothing;
+            # the pane-creation and delivery gates below do not apply.
+            from .web_handoffs import prepare_auxiliary
+
+            return await prepare_auxiliary(self.registry, args, self.threads, self._brief_kit)
         # Built here, on the loop, when this is its first use: the reads below
         # that leave the loop must only ever find it, never build it.
         self.threads.service()

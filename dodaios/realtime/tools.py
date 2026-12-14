@@ -215,6 +215,127 @@ def _plugin_id_of(name: str) -> str:
 
 
 _CALL_RISK_TIERS = frozenset({"safe", "monitor", "ask", "block"})
+_SUPPORTED_CONFIRM_LOCALES: tuple[str, ...] = ("de", "en", "es", "pt")
+_MAX_MIDFLIGHT_WORDS = 6
+_GREETING_OR_FAREWELL_RE = re.compile(
+    r"^(?:hallo|hi|hey|servus|moin|guten\s+(?:morgen|tag|abend)|"  # i18n-allow: voice guard
+    r"tsch[üu]ss|ciao|auf\s+wiedersehen|"  # i18n-allow: voice guard
+    r"hello|good\s+(?:morning|afternoon|evening)|"
+    r"bye|goodbye|hola|adi[óo]s|ol[áa]|adeus)[!?.…,\s]*$",
+    re.IGNORECASE,
+)
+_LEADING_CANCELLATION_RE = re.compile(
+    r"^(?:nein|no|nicht|abbrechen|abbruch|stopp?|cancel|abort|"  # i18n-allow: voice guard
+    r"never\s*mind|don'?t|do\s+not|lass\s+(?:das|es)|doch\s+nicht|"  # i18n-allow: voice guard
+    r"vergiss\s+es|forget\s+it|h[öo]r\s+auf|aufh[öo]ren|"  # i18n-allow: voice guard
+    r"cancela(?:r)?|n[ãa]o|deixa\s+estar)\b",
+    re.IGNORECASE,
+)
+_EXTRA_CANCEL_PHRASES_RE = re.compile(
+    r"\b(?:don'?t|do\s+not|forget\s+it|never\s*mind|vergiss\s+es|"
+    r"h[öo]r\s+auf|aufh[öo]ren|kein(?:e[nmrs]?)?)\b",  # i18n-allow: voice guard
+    re.IGNORECASE,
+)
+_AGENT_TARGET_RE = re.compile(
+    r"\b(?:agents?|agenten|panes?|threads?)\b",  # i18n-allow: voice guard
+    re.IGNORECASE,
+)
+
+
+def _classify_across_locales(text: str, *, language: str = "") -> tuple[str, ...]:
+    verdicts: list[str] = []
+    seen: set[str] = set()
+    for loc in (language, *_SUPPORTED_CONFIRM_LOCALES):
+        code = str(loc or "").strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        try:
+            verdicts.append(classify_response(text, language=code))
+        except (ValueError, TypeError, RuntimeError) as exc:
+            log.debug("realtime tool guard: response classifier skipped (%s): %s", code, exc)
+            continue
+    return tuple(verdicts)
+
+
+def _is_cancellation_or_veto(text: str, *, language: str = "") -> bool:
+    """True when ``text`` cancels or declines an active/proposed action."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return False
+    if _LEADING_CANCELLATION_RE.match(cleaned):
+        return True
+    if len(cleaned.split()) <= _MAX_MIDFLIGHT_WORDS:
+        if _EXTRA_CANCEL_PHRASES_RE.search(cleaned):
+            return True
+        if "veto" in _classify_across_locales(cleaned, language=language):
+            return True
+    return False
+
+
+def _is_cancelled_workspace_create(
+    name: str,
+    arguments: dict[str, Any] | None,
+    text: str,
+) -> bool:
+    """A pure cancellation/veto ("Nein, stopp", "Cancel that") never orders a workspace create."""
+    return (
+        name == "workspace-orchestrate"
+        and isinstance(arguments, dict)
+        and arguments.get("action") in {"create", "open_workspace"}
+        and _is_cancellation_or_veto(text)
+    )
+
+
+def is_explicit_action_order(text: str, *, language: str = "") -> bool:
+    """Whether ``text`` is an uncancelled explicit order suitable to survive a brief aside."""
+    cleaned = str(text or "").strip()
+    if not cleaned or not is_action_order(cleaned):
+        return False
+    if _is_cancellation_or_veto(cleaned, language=language):
+        return False
+    if (
+        _is_instructional_question(cleaned)
+        or _is_self_identification(cleaned)
+        or _is_meta_debug_intent(cleaned)
+    ):
+        return False
+    return True
+
+
+def is_brief_midflight_interjection(text: str, *, language: str = "") -> bool:
+    """Whether ``text`` is a brief mid-flight aside that neither cancels nor replaces an order.
+
+    Live voice calls (2026-12-06) routinely receive short user reactions like
+    "Wieso?" while read-only lookups for an explicit order are still in flight.
+    Cancellations, hesitations ("warte", "wait"), confirmations, greetings,
+    new orders, agent/pane references, and world-data questions all return False.
+    """
+    cleaned = str(text or "").strip()
+    if not cleaned or len(cleaned.split()) > _MAX_MIDFLIGHT_WORDS:
+        return False
+    if _GREETING_OR_FAREWELL_RE.fullmatch(cleaned) or _AGENT_TARGET_RE.search(cleaned):
+        return False
+    if _is_cancellation_or_veto(cleaned, language=language):
+        return False
+    verdicts = _classify_across_locales(cleaned, language=language)
+    if any(verdict in {"veto", "ambiguous", "confirm"} for verdict in verdicts):
+        return False
+    if is_action_order(cleaned):
+        return False
+    if (
+        _is_instructional_question(cleaned)
+        or _is_self_identification(cleaned)
+        or _is_meta_debug_intent(cleaned)
+    ):
+        return False
+    try:
+        if plan_turn(cleaned).reasons:
+            return False
+    except (ValueError, TypeError, RuntimeError) as exc:
+        log.debug("realtime tool guard: mid-flight planner check failed: %s", exc)
+        return False
+    return True
 
 
 def _effective_call_tier(
@@ -358,7 +479,7 @@ def _turn_shape_refusal(
     tier = _effective_call_tier(descriptor, arguments)
     if tier == "safe":
         return ""
-    orders = is_action_order(text)
+    orders = is_action_order(text) and not _is_cancelled_workspace_create(name, arguments, text)
     reads_only = _call_only_reads(descriptor, arguments)
     if not reads_only and (tier in {"ask", "block"} or _is_side_effect_tool(descriptor)):
         if orders:
@@ -506,6 +627,8 @@ class RealtimeToolBridge:
         compact: bool = False,
         declaration_budget_chars: int = 0,
         interactive_approval_ref: str = "",
+        session_id: str = "",
+        use_voice_catalog: bool = False,
     ) -> None:
         """``excluded_tool_names`` are never declared AND never executed by
         this bridge (ADR-0035: the computer-use vehicles stay delegate-only).
@@ -517,6 +640,8 @@ class RealtimeToolBridge:
         self._executor = executor
         self._gateway = gateway
         self._interactive_approval_ref = interactive_approval_ref
+        self._use_voice_catalog = bool(use_voice_catalog or interactive_approval_ref)
+        self._session_id = str(session_id or "").strip()
         self._language = language
         self._excluded_tool_names: frozenset[str] = frozenset(
             str(name) for name in (excluded_tool_names or ())
@@ -530,16 +655,27 @@ class RealtimeToolBridge:
         self._wire_to_name: dict[str, str] = {}
         self._declarations: tuple[dict[str, Any], ...] = self._build_declarations()
         self._pending: _PendingConfirmation | None = None
+        self._state_lock = asyncio.Lock()
         self._execution_lock = asyncio.Lock()
         self._confirmed_receipt: tuple[str, dict[str, Any]] | None = None
         self._confirmed_user_text = ""
         self._confirmed_arguments: dict[str, Any] = {}
         self._vetoed_tool = ""
         self._last_user_text = ""
+        self._active_order_text = ""
+        self._active_order_fulfilled = False
 
     def approve_for(self, approval_ref: str) -> None:
         """Send approval cards to ``approval_ref``: a call took these tools over."""
         self._interactive_approval_ref = approval_ref
+        self._last_user_text = ""
+        self._active_order_text = ""
+        self._active_order_fulfilled = False
+        if approval_ref.startswith("voice:"):
+            self._session_id = approval_ref
+        if approval_ref and not self._use_voice_catalog:
+            self._use_voice_catalog = True
+            self.refresh_from_source()
 
     @classmethod
     def from_supervisor_gateway(
@@ -550,10 +686,20 @@ class RealtimeToolBridge:
         compact: bool = False,
         declaration_budget_chars: int = 0,
         interactive_approval_ref: str = "",
+        session_id: str = "",
+        use_voice_catalog: bool = False,
     ) -> RealtimeToolBridge | None:
         """Build from the safety gateway without requiring a classic brain call."""
         gateway = runtime_refs.get_supervisor_tool_gateway()
-        if gateway is None or not gateway.catalog():
+        if gateway is None:
+            return None
+        want_voice = bool(use_voice_catalog or interactive_approval_ref)
+        read_catalog = (
+            getattr(gateway, "voice_catalog", gateway.catalog)
+            if want_voice
+            else gateway.catalog
+        )
+        if not read_catalog():
             return None
         return cls(
             gateway=gateway,
@@ -562,6 +708,8 @@ class RealtimeToolBridge:
             compact=compact,
             declaration_budget_chars=declaration_budget_chars,
             interactive_approval_ref=interactive_approval_ref,
+            session_id=session_id,
+            use_voice_catalog=want_voice,
         )
 
     @classmethod
@@ -589,7 +737,7 @@ class RealtimeToolBridge:
         if self._gateway is not None:
             try:
                 catalog = self._gateway.catalog
-                if self._interactive_approval_ref:
+                if self._use_voice_catalog or self._interactive_approval_ref:
                     catalog = getattr(self._gateway, "voice_catalog", catalog)
                 return {item.name: item for item in catalog()}
             except Exception:  # noqa: BLE001 - a catalog refresh degrades safely
@@ -689,15 +837,68 @@ class RealtimeToolBridge:
         return bool(item and item.risk_tier == "safe" and not item.is_action_tool
                     and item.risk_tier_for_args is None)
 
+    def is_consequential_call(self, wire_name: str, arguments: dict[str, Any]) -> bool:
+        """Whether THIS call mutates state (used to know when an active order was fulfilled)."""
+        name = self._declared_name_for_wire(wire_name) or wire_name
+        descriptor = self._descriptors.get(name)
+        if descriptor is None:
+            return False
+        if _effective_call_tier(descriptor, arguments) == "safe":
+            return False
+        return not _call_only_reads(descriptor, arguments)
+
+    def _record_user_utterance(self, text: str) -> None:
+        self._last_user_text = text
+        if is_explicit_action_order(text, language=self._language):
+            self._active_order_text = text
+            self._active_order_fulfilled = False
+        elif (
+            self._active_order_text
+            and not self._active_order_fulfilled
+            and is_brief_midflight_interjection(text, language=self._language)
+        ):
+            # Keep the unfulfilled explicit order alive across brief mid-flight
+            # clarifying questions/interjections (e.g. "Wieso?").
+            pass
+        else:
+            self._active_order_text = ""
+            self._active_order_fulfilled = False
+
+    def _effective_user_text(self) -> str:
+        if (
+            self._active_order_text
+            and not self._active_order_fulfilled
+            and self._last_user_text != self._active_order_text
+            and is_brief_midflight_interjection(self._last_user_text, language=self._language)
+        ):
+            return self._active_order_text
+        return self._last_user_text
+
+    def _mark_consequential_fulfilled(
+        self,
+        descriptor: SupervisorToolDescriptor,
+        arguments: dict[str, Any],
+        response: dict[str, Any],
+    ) -> None:
+        if not response.get("success") or not self._active_order_text:
+            return
+        if _effective_call_tier(descriptor, arguments) == "safe":
+            return
+        if _call_only_reads(descriptor, arguments):
+            return
+        self._active_order_fulfilled = True
+        if self._last_user_text != self._active_order_text:
+            self._active_order_text = ""
+
     async def execute_client_tool(
         self, wire: str, arguments: dict[str, Any], *, client_prompt: str,
     ) -> tuple[str, dict[str, Any]]:
         """Use the host prompt for intent guards. Approval belongs to the Dodaios UI."""
         if not self._interactive_approval_ref:
             raise RuntimeError("Client tool execution requires an interactive approval surface.")
-        async with self._execution_lock:
-            self._last_user_text = client_prompt
-            return await self._execute_once(wire_name=wire, arguments=arguments, trace_id=None)
+        async with self._state_lock:
+            self._record_user_utterance(client_prompt)
+        return await self._execute_once(wire_name=wire, arguments=arguments, trace_id=None)
 
     @property
     def instruction_only_tool_names(self) -> frozenset[str]:
@@ -811,7 +1012,7 @@ class RealtimeToolBridge:
             and classify_response(text, language=self._language) != "confirm"
         ):
             self._confirmed_receipt = None
-        self._last_user_text = text
+        self._record_user_utterance(text)
         self._vetoed_tool = ""
         pending = self._pending
         if pending is None:
@@ -827,9 +1028,11 @@ class RealtimeToolBridge:
     async def execute(
         self, *, wire_name: str, arguments: dict[str, Any], trace_id: UUID | None = None,
     ) -> tuple[str, dict[str, Any]]:
-        # Provider retries can overlap a slow execute_confirmed. Serialize the
-        # check and execution so a second call cannot create another approval.
-        async with self._execution_lock:
+        # Independent safe/monitor calls run concurrently. Only pending
+        # confirmation resolution and ask-tier confirmation creation are
+        # serialized so provider retries or multi-call turns never race on
+        # ``_pending`` or double-execute ``execute_confirmed``.
+        async with self._state_lock:
             name = self._declared_name_for_wire(wire_name)
             receipt = self._confirmed_receipt
             if receipt is not None and receipt[0] == name:
@@ -839,9 +1042,49 @@ class RealtimeToolBridge:
                 ):
                     return name, dict(receipt[1])
                 self._confirmed_receipt = None
-            return await self._execute_once(
-                wire_name=wire_name, arguments=arguments, trace_id=trace_id
+            pending_match = self._pending is not None and self._pending.tool_name == name
+            descriptor = self._descriptors.get(name)
+            needs_confirm_lock = pending_match or (
+                descriptor is not None
+                and _effective_call_tier(descriptor, arguments) in {"ask", "block"}
+                and not _call_only_reads(descriptor, arguments)
             )
+        if needs_confirm_lock:
+            async with self._execution_lock:
+                async with self._state_lock:
+                    receipt = self._confirmed_receipt
+                    if receipt is not None and receipt[0] == name:
+                        if (
+                            self._last_user_text == self._confirmed_user_text
+                            or arguments == self._confirmed_arguments
+                        ):
+                            return name, dict(receipt[1])
+                        self._confirmed_receipt = None
+                return await self._execute_once(
+                    wire_name=wire_name, arguments=arguments, trace_id=trace_id
+                )
+        return await self._execute_once(
+            wire_name=wire_name, arguments=arguments, trace_id=trace_id
+        )
+
+    async def execute_batch(
+        self,
+        calls: list[tuple[str, dict[str, Any], UUID | None]],
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Execute a batch of native calls concurrently while preserving order."""
+        if not calls:
+            return []
+        if len(calls) == 1:
+            wire_name, arguments, trace_id = calls[0]
+            return [await self.execute(wire_name=wire_name, arguments=arguments, trace_id=trace_id)]
+        return list(
+            await asyncio.gather(
+                *(
+                    self.execute(wire_name=wire_name, arguments=arguments, trace_id=trace_id)
+                    for wire_name, arguments, trace_id in calls
+                )
+            )
+        )
 
     async def _execute_once(
         self,
@@ -896,7 +1139,8 @@ class RealtimeToolBridge:
             # ``RealtimeVoiceSession._direct_tool_fallback_text``.
             return name, {"success": False, "blocked": True, "error": guard_error}
 
-        pending = self._pending
+        async with self._state_lock:
+            pending = self._pending
         if pending is not None and pending.tool_name == name:
             if not pending.confirmed:
                 return name, {
@@ -907,15 +1151,17 @@ class RealtimeToolBridge:
                     ),
                 }
             result = await self._execute_confirmed(pending.trace_id)
-            self._pending = None
             response = _bounded_result(
                 bool(getattr(result, "success", False)),
                 getattr(result, "output", None),
                 getattr(result, "error", None),
             )
-            self._confirmed_receipt = (name, response)
-            self._confirmed_user_text = self._last_user_text
-            self._confirmed_arguments = dict(arguments)
+            async with self._state_lock:
+                self._pending = None
+                self._confirmed_receipt = (name, response)
+                self._confirmed_user_text = self._last_user_text
+                self._confirmed_arguments = dict(arguments)
+                self._mark_consequential_fulfilled(descriptor, arguments, response)
             return name, response
 
         trace_id = trace_id or uuid4()
@@ -924,7 +1170,8 @@ class RealtimeToolBridge:
             getattr(result, "error", None) == VOICE_CONFIRM_SENTINEL
             and isinstance(getattr(result, "output", None), dict)
         ):
-            self._pending = _PendingConfirmation(trace_id=trace_id, tool_name=name)
+            async with self._state_lock:
+                self._pending = _PendingConfirmation(trace_id=trace_id, tool_name=name)
             impact = result.output.get("impact")
             if not isinstance(impact, dict):
                 impact = {}
@@ -942,11 +1189,26 @@ class RealtimeToolBridge:
                     "after a clear affirmative answer."
                 ),
             }
-        return name, _bounded_result(
+        response = _bounded_result(
             bool(getattr(result, "success", False)),
             getattr(result, "output", None),
             getattr(result, "error", None),
         )
+        async with self._state_lock:
+            self._mark_consequential_fulfilled(descriptor, arguments, response)
+        return name, response
+
+    def _voice_account_snapshot(self) -> dict[str, str]:
+        """Populate bound approved account and Chrome profile for realtime voice calls."""
+        sid = self._session_id
+        if self._interactive_approval_ref:
+            if not self._interactive_approval_ref.startswith("voice:"):
+                return {}
+            if not sid:
+                sid = self._interactive_approval_ref
+        from dodaios.accounts import voice_account_snapshot
+
+        return voice_account_snapshot(sid or None)
 
     async def _execute_tool(
         self,
@@ -954,14 +1216,23 @@ class RealtimeToolBridge:
         arguments: dict[str, Any],
         trace_id: UUID,
     ) -> Any:
+        account_snap = self._voice_account_snapshot()
         if self._gateway is not None:
-            snapshot: dict[str, Any] = {"output_language": self._language, "voice_confirm": True}
-            utterance = self._last_user_text
+            snapshot: dict[str, Any] = {
+                "output_language": self._language,
+                "voice_confirm": True,
+                **account_snap,
+            }
+            utterance = self._effective_user_text()
             if self._interactive_approval_ref:
                 # A vendor agent's task wording cannot waive an approval or confirm
                 # an earlier action on the user's behalf.
-                snapshot = {"output_language": self._language, "approval_surface": "interactive",
-                            "approval_ref": self._interactive_approval_ref}
+                snapshot = {
+                    "output_language": self._language,
+                    "approval_surface": "interactive",
+                    "approval_ref": self._interactive_approval_ref,
+                    **account_snap,
+                }
                 utterance = ""
             return await self._gateway.execute(
                 name,
@@ -977,15 +1248,17 @@ class RealtimeToolBridge:
         return await self._executor.execute(
             tool,
             arguments,
-            user_utterance=self._last_user_text,
+            user_utterance=self._effective_user_text(),
             config_snapshot={
                 "output_language": self._language,
                 "voice_confirm": True,
+                **account_snap,
             },
             trace_id=trace_id,
         )
 
     async def _execute_confirmed(self, trace_id: UUID) -> Any:
+        snapshot = {"output_language": self._language, **self._voice_account_snapshot()}
         if self._gateway is not None:
             return await self._gateway.execute_confirmed(
                 trace_id,
@@ -993,13 +1266,13 @@ class RealtimeToolBridge:
                     trace_id=trace_id,
                     origin="realtime",
                     user_utterance=self._last_user_text,
-                    config_snapshot={"output_language": self._language},
+                    config_snapshot=snapshot,
                 ),
             )
         return await self._executor.execute_confirmed(
             trace_id,
             user_utterance=self._last_user_text,
-            config_snapshot={"output_language": self._language},
+            config_snapshot=snapshot,
         )
 
     async def _cancel_pending(self, trace_id: UUID) -> bool:
@@ -1028,25 +1301,21 @@ class RealtimeToolBridge:
     def _maybe_reroute_music(
         self, name: str, arguments: dict[str, Any]
     ) -> tuple[str, dict[str, Any]]:
-        """Send an unnamed music call to the preferred/only connected service.
-
-        Hybrid live models hold both music tools and pick by description
-        (2026-08-19: preference YouTube Music, Spotify not connected, the
-        model still called ``spotify``). Descriptions are a hint; this is
-        the correctness boundary. A named service still wins. Never raises.
+        """Send an unnamed music call to the preferred/only connected service,
+        and keep ordinary YouTube / local control calls off disconnected music tools.
         """
         try:
             from dodaios.core.music_constants import MUSIC_PLUGIN_IDS
-            from dodaios.core.music_service import (
-                adapt_music_arguments,
-                reroute_music_tool,
-            )
+            from dodaios.core.music_service import plan_music_reroute
         except Exception:  # noqa: BLE001 — a routing nicety must never break a turn
             return name, arguments
         if name not in MUSIC_PLUGIN_IDS:
             return name, arguments
+        args = arguments if isinstance(arguments, dict) else {}
         try:
-            target = reroute_music_tool(name, self._last_user_text)
+            target, planned = plan_music_reroute(
+                name, args, self._last_user_text, available=self._descriptors
+            )
         except Exception as exc:  # noqa: BLE001
             log.debug("realtime music tool reroute skipped: %s", exc)
             return name, arguments
@@ -1057,15 +1326,7 @@ class RealtimeToolBridge:
             name,
             target,
         )
-        args = arguments if isinstance(arguments, dict) else {}
-        try:
-            adapted = adapt_music_arguments(
-                self._last_user_text, source=name, target=target, args=args
-            )
-        except Exception as exc:  # noqa: BLE001
-            log.debug("realtime music arg adapt skipped: %s", exc)
-            adapted = args
-        return target, adapted
+        return target, planned
 
     def _validate_arguments(
         self,
@@ -1093,7 +1354,7 @@ class RealtimeToolBridge:
         name: str,
         arguments: dict[str, Any],
     ) -> str:
-        user_text = self._last_user_text
+        user_text = self._effective_user_text()
         blocked, reason = _is_stt_hallucinated(name, arguments)
         if blocked:
             message = f"Suspected speech-recognition argument error: {reason}"
@@ -1187,4 +1448,8 @@ class RealtimeToolBridge:
             self._pending = None
 
 
-__all__ = ["RealtimeToolBridge"]
+__all__ = [
+    "RealtimeToolBridge",
+    "is_brief_midflight_interjection",
+    "is_explicit_action_order",
+]

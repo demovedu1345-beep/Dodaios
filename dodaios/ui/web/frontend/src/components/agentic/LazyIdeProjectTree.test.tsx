@@ -1,24 +1,41 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import { LazyIdeProjectTree } from "./LazyIdeProjectTree";
-import { useEventStore } from "@/store/events";
-import { useIdeThreadsStore } from "@/store/ideThreads";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
-const load = vi.hoisted(() => {
-  let release!: () => void;
-  const ready = new Promise<void>((resolve) => { release = resolve; });
-  return { modules: 0, broken: false, ready, release };
+let release!: () => void;
+const ready = new Promise<void>((resolve) => { release = resolve; });
+const load = { modules: 0, broken: false, ready, release };
+
+let LazyIdeProjectTree: typeof import("./LazyIdeProjectTree").LazyIdeProjectTree;
+let useEventStore: typeof import("@/store/events").useEventStore;
+let useIdeThreadsStore: typeof import("@/store/ideThreads").useIdeThreadsStore;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/i18n", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/i18n")>()),
+    useT: () => (key: string) => key,
+    translate: (key: string) => key,
+  }));
+  vi.doMock("./threads/ThreadTree", async () => {
+    load.modules += 1;
+    await load.ready;
+    return { ThreadTree: () => {
+      if (load.broken) throw new Error("List render failed");
+      return <input aria-label="List filter" />;
+    } };
+  });
+
+  ({ LazyIdeProjectTree } = await import("./LazyIdeProjectTree"));
+  ({ useEventStore } = await import("@/store/events"));
+  ({ useIdeThreadsStore } = await import("@/store/ideThreads"));
 });
-vi.mock("@/i18n", () => ({ useT: () => (key: string) => key, translate: (key: string) => key }));
-vi.mock("./threads/ThreadTree", async () => {
-  load.modules += 1;
-  await load.ready;
-  return { ThreadTree: () => {
-    if (load.broken) throw new Error("List render failed");
-    return <input aria-label="List filter" />;
-  } };
-});
+
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterAll(() => {
+  vi.doUnmock("@/i18n");
+  vi.doUnmock("./threads/ThreadTree");
+  vi.resetModules();
+});
 
 it("defers the list's code, keeps its instance through every page and layout, and contains a failed list", async () => {
   expect(load.modules).toBe(0);

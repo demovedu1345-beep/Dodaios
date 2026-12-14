@@ -14,7 +14,7 @@ from typing import Any
 from dodaios.core import config as cfg
 from dodaios.core.protocols import BrainDelta, BrainRequest
 
-from ._openai_base import CLIENT_TIMEOUT, stream_complete
+from ._openai_base import CLIENT_TIMEOUT, openai_timeout, stream_complete
 
 log = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ class OpenRouterBrain:
             self._client = AsyncOpenAI(
                 api_key=ep.credential,
                 base_url=ep.base_url,
-                timeout=CLIENT_TIMEOUT,
+                timeout=openai_timeout(CLIENT_TIMEOUT),
                 default_headers={
                     "HTTP-Referer": "https://github.com/Dodaios/Dodaios",
                     "X-Title": "Dodaios",
@@ -94,10 +94,18 @@ class OpenRouterBrain:
             # reasoning knob are unaffected.
             extra_body = {"reasoning": {"enabled": False}}
         if extra_body is None:
-            async for delta in stream_complete(client, self._model, req):
+            async for delta in stream_complete(
+                client, self._model, req, supports_vision=self.supports_vision
+            ):
                 yield delta
             return
-        stream = stream_complete(client, self._model, req, extra_body=extra_body)
+        stream = stream_complete(
+            client,
+            self._model,
+            req,
+            extra_body=extra_body,
+            supports_vision=self.supports_vision,
+        )
         try:
             first = await anext(stream)
         except StopAsyncIteration:
@@ -116,7 +124,10 @@ class OpenRouterBrain:
             # two identical 400s per delegated voice turn against
             # google/gemini-3.5-flash, whose endpoint requires reasoning).
             async for delta in stream_complete(
-                client, self._model, replace(req, reasoning_effort=None)
+                client,
+                self._model,
+                replace(req, reasoning_effort=None),
+                supports_vision=self.supports_vision,
             ):
                 yield delta
             return

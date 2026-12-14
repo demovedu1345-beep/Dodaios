@@ -1,25 +1,45 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TopBar } from "./TopBar";
-import { useEventStore } from "@/store/events";
-import { useAssistantPanelStore } from "@/store/assistantPanel";
-import { useHomeStore } from "@/store/home";
-import { resetSectionHistory } from "@/hooks/useSectionHistory";
-import { useIdeSidePanelStore } from "@/store/ideSidePanel";
-import { useIdeThreadsStore } from "@/store/ideThreads";
-import { useThreadTerminalsStore } from "@/store/threadTerminals";
-import { useWorkspacePanesStore } from "@/store/workspacePanes";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/hooks/useUpdate", () => ({
-  useUpdate: () => ({ status: { managed: false, update_available: false } }),
-}));
-// The caption's Dodaios switch draws the voice dot; useVoiceMode would fetch.
-vi.mock("@/hooks/useVoiceMode", () => ({
-  useVoiceMode: () => ({ connecting: false }),
-}));
-vi.mock("@/components/MascotGigi", () => ({
-  MascotGigi: () => <div data-testid="mascot-gigi" />,
-}));
+let TopBar: typeof import("./TopBar").TopBar;
+let useEventStore: typeof import("@/store/events").useEventStore;
+let useAssistantPanelStore: typeof import("@/store/assistantPanel").useAssistantPanelStore;
+let useHomeStore: typeof import("@/store/home").useHomeStore;
+let resetSectionHistory: typeof import("@/hooks/useSectionHistory").resetSectionHistory;
+let useIdeSidePanelStore: typeof import("@/store/ideSidePanel").useIdeSidePanelStore;
+let useIdeThreadsStore: typeof import("@/store/ideThreads").useIdeThreadsStore;
+let useThreadTerminalsStore: typeof import("@/store/threadTerminals").useThreadTerminalsStore;
+let useWorkspacePanesStore: typeof import("@/store/workspacePanes").useWorkspacePanesStore;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("@/hooks/useUpdate", () => ({
+    useUpdate: () => ({ status: { managed: false, update_available: false } }),
+  }));
+  // The caption's Dodaios switch draws the voice dot; useVoiceMode would fetch.
+  vi.doMock("@/hooks/useVoiceMode", () => ({
+    useVoiceMode: () => ({ connecting: false }),
+  }));
+  vi.doMock("@/components/MascotGigi", () => ({
+    MascotGigi: () => <div data-testid="mascot-gigi" />,
+  }));
+  ({ TopBar } = await import("./TopBar"));
+  ({ useEventStore } = await import("@/store/events"));
+  ({ useAssistantPanelStore } = await import("@/store/assistantPanel"));
+  ({ useHomeStore } = await import("@/store/home"));
+  ({ resetSectionHistory } = await import("@/hooks/useSectionHistory"));
+  ({ useIdeSidePanelStore } = await import("@/store/ideSidePanel"));
+  ({ useIdeThreadsStore } = await import("@/store/ideThreads"));
+  ({ useThreadTerminalsStore } = await import("@/store/threadTerminals"));
+  ({ useWorkspacePanesStore } = await import("@/store/workspacePanes"));
+});
+
+afterAll(() => {
+  vi.doUnmock("@/hooks/useUpdate");
+  vi.doUnmock("@/hooks/useVoiceMode");
+  vi.doUnmock("@/components/MascotGigi");
+  vi.resetModules();
+});
 
 // The caption is on every screen. Tests still name the section so a later
 // change cannot quietly drop back/forward on one of them.
@@ -31,7 +51,12 @@ beforeEach(() => {
   // The shut side panel's toggle counts waiting agents; no poll leaves the test.
   useWorkspacePanesStore.setState({ panes: [], load: async () => {} });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  cleanup();
+  delete (window as unknown as { pywebview?: unknown }).pywebview;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("TopBar caption buttons", () => {
   it("offers the layout menu without theme or restart controls", () => {
@@ -164,12 +189,14 @@ describe("TopBar caption on every section", () => {
       }),
     );
 
-    render(<TopBar />);
+    try {
+      render(<TopBar />);
 
-    const minimize = await screen.findByTestId("window-minimize");
-    expect(minimize.compareDocumentPosition(screen.getByTestId("window-close")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    delete (window as unknown as { pywebview?: unknown }).pywebview;
+      const minimize = await screen.findByTestId("window-minimize");
+      expect(minimize.compareDocumentPosition(screen.getByTestId("window-close")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally {
+      delete (window as unknown as { pywebview?: unknown }).pywebview;
+    }
   });
 });
 

@@ -767,9 +767,8 @@ export function createAgentChatStore(
         // The sweep kept its answer from before the sign-in: read it fresh.
         void get().loadCatalog().then(() => (surface === "society" ? undefined : get().loadHealth(true)));
       },
-      refresh: () => {
-        void get().loadSessions();
-      },
+      refresh: () => void get().loadSessions(),
+      disconnect: () => get().disconnect(),
     };
 
     const snapshot = readCatalogSnapshot(surface);
@@ -1082,7 +1081,9 @@ export function createAgentChatStore(
             if (reconciledDraft) writeDraft(DRAFT_KEY, reconciledDraft);
           } catch (err) {
             if (get().activeSessionId === sid && patchRevisions.get(sid) === revision) {
-              set({ lastError: errorText(err) });
+              const back = get().activeSession?.session_id === sid ? draftFromSession(get().activeSession!) : null;
+              set({ lastError: errorText(err), ...(back ? { draft: back } : {}) });
+              if (back) writeDraft(DRAFT_KEY, back);
             }
           } finally {
             if (patchRevisions.get(sid) === revision) {
@@ -1293,9 +1294,7 @@ export function createAgentChatStore(
             }
           }
           const sid = lane.sessionId;
-          // A turn stopped on screen may still be unwinding in the backend;
-          // a message sent right after Stop waits for that instead of
-          // bouncing off the busy session.
+          await (patchQueues.get(sid) ?? Promise.resolve()).catch(() => undefined);
           await stopping.get(sid);
           const sent = await sendAgentChatMessage(sid, content, attachments, toolChoices, delivery);
           // A message steered into the running turn, answered beside it or
@@ -1504,7 +1503,7 @@ export function createAgentChatStore(
         }
         if (Object.keys(patch).length === 0) return;
         set(patch);
-        if (sid && (event.kind === "turn_started" || event.kind === "turn_finished")) {
+        if (sid && (event.kind === "turn_started" || event.kind === "turn_resumed" || event.kind === "turn_finished")) {
           const running = runningForTimeline(tl, true, { sentAtMs: sentAt.get(sid) }) === true;
           announceRunning(sid, running);
         }

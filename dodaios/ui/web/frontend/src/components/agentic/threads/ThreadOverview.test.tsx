@@ -1,33 +1,57 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EMPTY_TIMELINE, reduceEvents, type TimelineItem } from "@/components/agentchat/reduce";
-import { useIdeSidePanelStore } from "@/store/ideSidePanel";
-import { useSideFileStore } from "@/store/sideFile";
-import { useThreadSubagentsStore } from "@/store/threadSubagents";
-import { useThreadTerminalsStore } from "@/store/threadTerminals";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TimelineItem } from "@/components/agentchat/reduce";
 import type { PaneChanges } from "../paneChangesApi";
 import type { SessionGitHubStatus } from "../useSessionGitHub";
 
-const mocks = vi.hoisted(() => ({
+const mocks = {
   github: { status: null as unknown },
   loadPaneChanges: vi.fn(),
   openLink: vi.fn(),
-}));
-vi.mock("../useSessionGitHub", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../useSessionGitHub")>()),
-  useThreadGitHub: () => ({ status: mocks.github.status, loading: false, refresh: () => {} }),
-}));
-vi.mock("../paneChangesApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../paneChangesApi")>()),
-  loadPaneChanges: mocks.loadPaneChanges,
-  cachedPaneChanges: () => null,
-}));
-vi.mock("@/components/agentic/sidePanel/browser/ideBrowserLinks", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/agentic/sidePanel/browser/ideBrowserLinks")>()),
-  openLinkInIdeBrowser: mocks.openLink,
-}));
+};
 
-import { OVERVIEW_FILES_SHOWN, OVERVIEW_LINKS_SHOWN, OVERVIEW_REQUESTS_SHOWN, OVERVIEW_TASKS_SHOWN, ThreadOverview } from "./ThreadOverview";
+let EMPTY_TIMELINE: typeof import("@/components/agentchat/reduce").EMPTY_TIMELINE;
+let reduceEvents: typeof import("@/components/agentchat/reduce").reduceEvents;
+let useIdeSidePanelStore: typeof import("@/store/ideSidePanel").useIdeSidePanelStore;
+let useSideFileStore: typeof import("@/store/sideFile").useSideFileStore;
+let useThreadSubagentsStore: typeof import("@/store/threadSubagents").useThreadSubagentsStore;
+let useThreadTerminalsStore: typeof import("@/store/threadTerminals").useThreadTerminalsStore;
+let OVERVIEW_FILES_SHOWN: typeof import("./ThreadOverview").OVERVIEW_FILES_SHOWN;
+let OVERVIEW_LINKS_SHOWN: typeof import("./ThreadOverview").OVERVIEW_LINKS_SHOWN;
+let OVERVIEW_REQUESTS_SHOWN: typeof import("./ThreadOverview").OVERVIEW_REQUESTS_SHOWN;
+let OVERVIEW_TASKS_SHOWN: typeof import("./ThreadOverview").OVERVIEW_TASKS_SHOWN;
+let ThreadOverview: typeof import("./ThreadOverview").ThreadOverview;
+
+beforeAll(async () => {
+  vi.resetModules();
+  vi.doMock("../useSessionGitHub", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../useSessionGitHub")>()),
+    useThreadGitHub: () => ({ status: mocks.github.status, loading: false, refresh: () => {} }),
+  }));
+  vi.doMock("../paneChangesApi", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../paneChangesApi")>()),
+    loadPaneChanges: mocks.loadPaneChanges,
+    cachedPaneChanges: () => null,
+  }));
+  vi.doMock("@/components/agentic/sidePanel/browser/ideBrowserLinks", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/components/agentic/sidePanel/browser/ideBrowserLinks")>()),
+    openLinkInIdeBrowser: mocks.openLink,
+  }));
+
+  ({ EMPTY_TIMELINE, reduceEvents } = await import("@/components/agentchat/reduce"));
+  ({ useIdeSidePanelStore } = await import("@/store/ideSidePanel"));
+  ({ useSideFileStore } = await import("@/store/sideFile"));
+  ({ useThreadSubagentsStore } = await import("@/store/threadSubagents"));
+  ({ useThreadTerminalsStore } = await import("@/store/threadTerminals"));
+  ({ OVERVIEW_FILES_SHOWN, OVERVIEW_LINKS_SHOWN, OVERVIEW_REQUESTS_SHOWN, OVERVIEW_TASKS_SHOWN, ThreadOverview } = await import("./ThreadOverview"));
+}, 60_000);
+
+afterAll(() => {
+  vi.doUnmock("../useSessionGitHub");
+  vi.doUnmock("../paneChangesApi");
+  vi.doUnmock("@/components/agentic/sidePanel/browser/ideBrowserLinks");
+  vi.resetModules();
+});
 
 function github(overrides: Partial<SessionGitHubStatus> = {}): SessionGitHubStatus {
   return {

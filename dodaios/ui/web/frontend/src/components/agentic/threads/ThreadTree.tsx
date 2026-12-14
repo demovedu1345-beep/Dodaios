@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestore, Check, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, Loader2, MoreHorizontal, Pin, PinOff, Plus, SquarePen, X } from "lucide-react";
 import { AgentMark } from "@/components/agentic/AgentMark";
 import { patchAgentChatSession, type AgentChatSession } from "@/lib/agentChatApi";
+import { isCloudTarget } from "@/lib/agentCloudApi";
 import { removeWorkspace, renameWorkspace, type IdeProject } from "@/lib/agenticIdeApi";
 import { cn } from "@/lib/utils";
 import { fill, useT } from "@/i18n";
@@ -24,7 +25,7 @@ import { ThreadPullRequests } from "./ThreadPullRequests";
 import { ThreadFlagMark } from "./ThreadFlags";
 import { useThreadFlagsStore } from "@/store/threadFlags";
 import { ThreadSearch } from "./ThreadSearch";
-import { StartedByBadge } from "./StartedByBadge";
+import { CloudMark, StartedByBadge } from "./StartedByBadge";
 import { useThreadSearchStore } from "@/store/threadSearch";
 import { showCodingGrid, showCodingThreads } from "./openCodingThread";
 import { useIdeProjectsFeed } from "./useIdeProjectsFeed";
@@ -514,7 +515,7 @@ export function ThreadTree() {
         {/* The full name shows over the name only: on the whole row it came
             up over the pull request card as well. */}
         <span title={threadTitle(session)} className="min-w-0 flex-1 truncate">{threadTitle(session)}</span>
-        {/* Marks on the right, one column each: its flag, its pull requests, where it works, what it is doing. */}
+        {/* Marks on the right, one column each: its flag, its pull requests, where it works (worktree, cloud), what it is doing. */}
         <ThreadFlagMark sessionId={session.session_id} />
         <ThreadPullRequests
           sessionId={session.session_id}
@@ -530,6 +531,8 @@ export function ThreadTree() {
           className="flex shrink-0 items-center">
           <GitBranch aria-hidden className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
         </span>}
+        {/* A thread in its provider's cloud says so at the far right, like the worktree mark. */}
+        {isCloudTarget(session.computer_id) && <CloudMark testId={`thread-${tag}cloud-${session.session_id}`} />}
         <span className={cn("flex w-3.5 shrink-0 items-center justify-center", menuOpen ? "hidden" : ROW_HOVER_HIDDEN)}>
           {busy === session.session_id
             ? <Loader2 aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />

@@ -62,6 +62,7 @@ def test_updater_change_turns_on_the_cross_os_updater_lane():
     for path in (
         "dodaios/core/installer_update.py",
         "dodaios\\ui\\relauncher.py",
+        "dodaios/desktop_shell/relauncher.py",
         "packaging/windows/Dodaios.iss",
         "tests/unit/ui/web/test_update_routes_frozen.py",
     ):
@@ -147,7 +148,10 @@ def test_unrelated_paths_leave_the_macos_lane_off(path):
 
 def test_the_macos_lane_gate_names_the_new_paths_it_adds_to_the_prefix_tables():
     """Guard the data, not just the outcome: a refactor must not drop an entry."""
-    assert {"packaging/dodaios.spec", "dodaios/core/macos_privacy_strings.py"} <= classify_changes._MACOS_FILES
+    assert {
+        "packaging/dodaios.spec",
+        "dodaios/core/macos_privacy_strings.py",
+    } <= classify_changes._MACOS_FILES
     assert "dodaios/ui/web/permissions_routes.py" in classify_changes._MACOS_FILES
     assert {
         "dodaios/plugins/tool/screen_snapshot.py",
@@ -486,7 +490,7 @@ def test_a_run_that_dies_never_leaves_the_next_one_waiting(tmp_path):
     path = tmp_path / "slot.lock"
     holder = subprocess.Popen(  # noqa: S603 - our own interpreter and code
         [
-            sys.executable,
+            getattr(sys, "_base_executable", sys.executable),
             "-c",
             "import sys, time\n"
             "from scripts.ci import run_tests_parallel as r\n"

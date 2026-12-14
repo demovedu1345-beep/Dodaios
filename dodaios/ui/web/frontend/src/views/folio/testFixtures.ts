@@ -43,6 +43,7 @@ export function readingOverview(): FolioOverview {
   return {
     paused: false,
     investigations: [],
+    capabilities: [],
     research_wait: "",
     first_visit: true,
     syncing: true,
@@ -75,6 +76,7 @@ export function firstVisitOverview(): FolioOverview {
   return {
     paused: false,
     investigations: [],
+    capabilities: [],
     research_wait: "",
     first_visit: true,
     syncing: false,
@@ -255,6 +257,28 @@ function proposals(now: number): FolioProposal[] {
       created_ms: now - 6 * DAY,
       updated_ms: now - 6 * DAY,
     },
+    // Older work of the same kind as p-dates: the record names its runs among the last five of that kind of work.
+    ...[
+      { id: "p-older-7", title: "Keep the cursor in place after saving", state: "merged" as const, days: 5 },
+      { id: "p-older-6", title: "Trim spaces from tag names", state: "merged" as const, days: 8 },
+      { id: "p-older-5", title: "Stop the sidebar from jumping on resize", state: "merged" as const, days: 11 },
+      { id: "p-older-4", title: "Remove the unused export helper", state: "declined" as const, days: 14 },
+    ].map(({ id, title, state, days }) => ({
+      ...base,
+      id,
+      source: "scout" as const,
+      kind: "fix" as const,
+      title,
+      why: "Found while reading the code.",
+      prompt: title,
+      size: "small" as const,
+      level: 1 as const,
+      state,
+      needs_seal: false,
+      run: id.replace("p-", "r-"),
+      created_ms: now - (days + 1) * DAY,
+      updated_ms: now - days * DAY,
+    })),
     // The local project.
     {
       ...base,
@@ -319,7 +343,14 @@ function runs(now: number): FolioRun[] {
       state: "review",
       stage: "review",
       branch: "folio/paste-names",
-      pr: { number: 231, url: "https://github.com/example/harbor-notes/pull/231", draft: true, checks: "passing" },
+      pr: {
+        number: 231,
+        url: "https://github.com/example/harbor-notes/pull/231",
+        draft: false,
+        checks: "passing",
+        checked: "4f0c2a9e1b7d",
+        checks_url: "https://github.com/example/harbor-notes/actions/runs/9001",
+      },
       thread: "thread-paste",
       nudges: 1,
       tests: "52 passed, 0 failed (2 new)",
@@ -332,7 +363,7 @@ function runs(now: number): FolioRun[] {
         { ts_ms: now - 80 * MIN, kind: "nudge", text: "Asked for a test of the second paste." },
         { ts_ms: now - 50 * MIN, kind: "judge", text: "The result matches the order." },
         { ts_ms: now - 40 * MIN, kind: "critic", text: "Nothing to object to." },
-        { ts_ms: now - 35 * MIN, kind: "stage", text: "Pull request #231 is open as a draft." },
+        { ts_ms: now - 35 * MIN, kind: "stage", text: "Pull request #231 is open for review." },
       ],
       started_ms: now - 2 * HOUR,
       updated_ms: now - 35 * MIN,
@@ -370,6 +401,25 @@ function runs(now: number): FolioRun[] {
       started_ms: now - 4 * DAY - 3 * HOUR,
       updated_ms: now - 4 * DAY,
     },
+    // The older runs of the kind of work "fix, level 1"; r-older-6 was merged after the person changed it.
+    ...[
+      { id: "r-older-7", state: "merged" as const, days: 5, note: "" },
+      { id: "r-older-6", state: "merged" as const, days: 8, note: "" },
+      { id: "r-older-5", state: "merged" as const, days: 11, note: "" },
+      { id: "r-older-4", state: "declined" as const, days: 14, note: "The helper is used by the print view, so nothing was removed." },
+    ].map(({ id, state, days, note }) => ({
+      ...base,
+      id,
+      proposal: id.replace("r-", "p-"),
+      state,
+      stage: "done" as const,
+      branch: `folio/${id}`,
+      thread: `thread-${id}`,
+      journal: [],
+      note,
+      started_ms: now - days * DAY - HOUR,
+      updated_ms: now - days * DAY,
+    })),
     {
       ...base,
       project: "tide-table",
@@ -441,7 +491,7 @@ function lessons(now: number): FolioLesson[] {
 
 /**
  * What the assistant counted about its own work: one kind of work with enough
- * runs to compare, one with too few, and a source that rests.
+ * runs to compare, one with too few, and two sources, one of which rests.
  */
 function record(now: number): FolioRecord[] {
   return [
@@ -461,6 +511,15 @@ function record(now: number): FolioRecord[] {
           nudges: 1,
           mastered: false,
           progress: { verdict: "better", settled: 8, needed: 8, recent: { clean: 3, of: 4 }, before: { clean: 2, of: 4 } },
+          // The newest first; the page holds each of them, as the backend sends every run a kind of work names.
+          last: [
+            { id: "r-dates", outcome: "clean", at_ms: now - 2 * DAY },
+            { id: "r-older-7", outcome: "clean", at_ms: now - 5 * DAY },
+            { id: "r-older-6", outcome: "corrected", at_ms: now - 8 * DAY },
+            { id: "r-older-5", outcome: "clean", at_ms: now - 11 * DAY },
+            { id: "r-older-4", outcome: "declined", at_ms: now - 14 * DAY },
+          ],
+          standing: "",
         },
         {
           source: "scout",
@@ -475,6 +534,8 @@ function record(now: number): FolioRecord[] {
           nudges: 3,
           mastered: false,
           progress: { verdict: "too_few", settled: 1, needed: 8, recent: null, before: null },
+          last: [{ id: "r-cache", outcome: "failed", at_ms: now - 4 * DAY }],
+          standing: "",
         },
       ],
       sources: [
@@ -485,9 +546,10 @@ function record(now: number): FolioRecord[] {
           declined: 0,
           discarded: 3,
           merged: 0,
+          at_ms: now - 20 * MIN,
           rest: { since_ms: now - 2 * DAY, until_ms: now + 12 * DAY, declined: 0, discarded: 3 },
         },
-        { source: "scout", proposed: 6, started: 5, declined: 1, discarded: 0, merged: 4, rest: null },
+        { source: "scout", proposed: 6, started: 5, declined: 1, discarded: 0, merged: 4, at_ms: now - 4 * MIN, rest: null },
       ],
     },
     { project: "tide-table", cells: [], sources: [] },
@@ -496,7 +558,17 @@ function record(now: number): FolioRecord[] {
 
 /** The goals it set itself: two open, one met and one missed in the history. */
 function goals(now: number): FolioGoal[] {
-  const base = { project: "harbor-notes", unit: "runs" as const, state: "open" as const, settled_ms: 0 };
+  const base = {
+    project: "harbor-notes",
+    unit: "runs" as const,
+    state: "open" as const,
+    settled_ms: 0,
+    trigger: { kind: "", runs: [], proposals: [] },
+    prediction: null,
+    guardrails: [],
+    parents: [],
+    reason: { code: "", guardrails: [], by: "" },
+  };
   return [
     {
       ...base,
@@ -559,6 +631,7 @@ export function workingOverview(now = Date.now()): FolioOverview {
   return {
     paused: false,
     investigations: [],
+    capabilities: [],
     research_wait: "",
     first_visit: false,
     syncing: false,
@@ -644,5 +717,23 @@ export function localDiff(): FolioDiff {
       "",
     ].join("\n"),
     truncated: false,
+    base: "3f1c2aa89102",
+    head: "9b7e4d1c4401",
+    commits: [
+      {
+        sha: "9b7e4d1c44019b7e4d1c44019b7e4d1c44019b7e",
+        short_sha: "9b7e4d1",
+        subject: "feat(tide): display height in metres and feet",
+        author: "Tide Agent",
+        ts_ms: Date.now() - 18 * MIN,
+      },
+      {
+        sha: "5d2a8c3a11025d2a8c3a11025d2a8c3a11025d2a",
+        short_sha: "5d2a8c3",
+        subject: "test(tide): cover unit formatting",
+        author: "Tide Agent",
+        ts_ms: Date.now() - 12 * MIN,
+      },
+    ],
   };
 }

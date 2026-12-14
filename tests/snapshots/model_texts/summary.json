@@ -24,28 +24,28 @@
     "chars": 7749
   },
   "lead_doctrine": {
-    "approx_tokens": 690,
-    "chars": 2759
+    "approx_tokens": 672,
+    "chars": 2688
   },
   "lead_message_lines": {
     "approx_tokens": 764,
     "chars": 3055
   },
   "lead_persona": {
-    "approx_tokens": 1126,
-    "chars": 4506
+    "approx_tokens": 1142,
+    "chars": 4569
   },
   "lead_system_prompt": {
-    "approx_tokens": 3032,
-    "chars": 12130
+    "approx_tokens": 3161,
+    "chars": 12644
   },
   "lead_tool_descriptions": {
-    "approx_tokens": 12891,
-    "chars": 51565
+    "approx_tokens": 13122,
+    "chars": 52487
   },
   "lead_tool_schemas": {
-    "approx_tokens": 18820,
-    "chars": 75279
+    "approx_tokens": 19053,
+    "chars": 76212
   },
   "line_brief": {
     "approx_tokens": 372,

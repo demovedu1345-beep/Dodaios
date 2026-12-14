@@ -6,7 +6,6 @@ from dodaios.brain.local_action_gate import (
     LocalActionMode,
     LocalActionPlan,
     LocalToolCall,
-    _CapabilityRegistryLike,
     _is_information_question,
     _unsupported_response,
     external_integration_terms,
@@ -1281,3 +1280,188 @@ def test_english_open_with_punctuation_launches_directly(utterance: str, app: st
 )
 def test_english_negated_open_launches_nothing(utterance: str) -> None:
     assert match_local_action(utterance, "en", _registry=None) is None
+
+
+class TestYouTubeFastPath:
+    @pytest.mark.parametrize(
+        ("utterance", "expected_app", "expected_url"),
+        [
+            ("open chrome and go to youtube", "chrome", "https://www.youtube.com/"),
+            ("öffne chrome und gehe auf youtube", "chrome", "https://www.youtube.com/"),
+            ("open firefox and go to youtube", "firefox", "https://www.youtube.com/"),
+            ("open youtube in chrome", "chrome", "https://www.youtube.com/"),
+            (
+                "open chrome and search youtube for lofi hip hop",
+                "chrome",
+                "https://www.youtube.com/results?search_query=lofi+hip+hop",
+            ),
+            (
+                "open chrome and search for python tutorial on youtube",
+                "chrome",
+                "https://www.youtube.com/results?search_query=python+tutorial",
+            ),
+            (
+                "öffne chrome und suche auf youtube nach katzen",
+                "chrome",
+                "https://www.youtube.com/results?search_query=katzen",
+            ),
+        ],
+    )
+    def test_named_browser_youtube_requests_launch_that_browser(
+        self, utterance: str, expected_app: str, expected_url: str
+    ) -> None:
+        plan = match_local_action(utterance, "en", _registry=None)
+        assert plan is not None, f"{utterance!r} fell through"
+        assert plan.mode is LocalActionMode.DIRECT
+        assert plan.tool_calls == (
+            LocalToolCall(
+                name="open_app",
+                args={"app_name": expected_app, "arguments": expected_url},
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        ("utterance", "expected_url"),
+        [
+            ("open youtube", "https://www.youtube.com/"),
+            ("go to youtube", "https://www.youtube.com/"),
+            (
+                "open youtube and search for rust async",
+                "https://www.youtube.com/results?search_query=rust+async",
+            ),
+            (
+                "search youtube for django tutorial",
+                "https://www.youtube.com/results?search_query=django+tutorial",
+            ),
+        ],
+    )
+    def test_bare_youtube_requests_use_default_browser_without_hardcoding_chrome(
+        self, utterance: str, expected_url: str
+    ) -> None:
+        plan = match_local_action(utterance, "en", _registry=None)
+        assert plan is not None, f"{utterance!r} fell through"
+        assert plan.mode is LocalActionMode.DIRECT
+        assert plan.tool_calls == (
+            LocalToolCall(
+                name="open_app",
+                args={"app_name": expected_url},
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        "utterance",
+        [
+            "play cat videos on youtube",
+            "spiel lofi auf youtube",
+        ],
+    )
+    def test_youtube_play_and_watch_bypass_direct_search_fast_path(
+        self, utterance: str
+    ) -> None:
+        plan = match_local_action(utterance, "en", _registry=None)
+        assert plan is None or plan.mode is not LocalActionMode.DIRECT
+
+    @pytest.mark.parametrize(
+        ("utterance", "expected_args"),
+        [
+            (
+                "open youtube and play lo-fi beats",
+                {"app_name": "https://www.youtube.com/results?search_query=lo-fi+beats"},
+            ),
+            (
+                "open chrome and play cat videos on youtube",
+                {
+                    "app_name": "chrome",
+                    "arguments": "https://www.youtube.com/results?search_query=cat+videos",
+                },
+            ),
+            (
+                "open youtube and watch rust async",
+                {"app_name": "https://www.youtube.com/results?search_query=rust+async"},
+            ),
+            (
+                "watch python tutorial on youtube",
+                {"app_name": "https://www.youtube.com/results?search_query=python+tutorial"},
+            ),
+            (
+                "open youtube and search and play Timeless",
+                {"app_name": "https://www.youtube.com/results?search_query=timeless"},
+            ),
+        ],
+    )
+    def test_unambiguous_youtube_play_and_watch_fast_path(
+        self, utterance: str, expected_args: dict[str, str]
+    ) -> None:
+        plan = match_local_action(utterance, "en", _registry=None)
+        assert plan is not None, f"{utterance!r} fell through"
+        assert plan.mode is LocalActionMode.DIRECT
+        assert plan.tool_calls == (LocalToolCall(name="open_app", args=expected_args),)
+
+    @pytest.mark.parametrize(
+        "utterance",
+        [
+            "play Radiohead on youtube music",
+            "open youtube music and play karma police",
+            "spiel musik auf yt music",
+        ],
+    )
+    def test_youtube_music_requests_never_take_ordinary_youtube_fast_path(
+        self, utterance: str
+    ) -> None:
+        plan = match_local_action(utterance, "en", _registry=None)
+        assert plan is None or plan.mode is not LocalActionMode.DIRECT
+
+    def test_youtube_search_with_trailing_gui_action_keeps_computer_use(self) -> None:
+        plan = match_local_action(
+            "open chrome and search youtube for cats then click the first result",
+            "en",
+            _registry=None,
+        )
+        assert plan is not None and plan.mode is LocalActionMode.COMPUTER_USE
+
+    @pytest.mark.parametrize(
+        "utterance",
+        ["don't open youtube", "how do I search youtube?", "what is youtube?"],
+    )
+    def test_youtube_negation_and_questions_do_not_launch(self, utterance: str) -> None:
+        plan = match_local_action(utterance, "en", _registry=None)
+        assert plan is None or plan.mode is not LocalActionMode.DIRECT
+
+
+class TestCompoundLocalFastPath:
+    def test_pause_music_and_open_notepad_runs_direct_in_two_calls(self) -> None:
+        plan = match_local_action("pause the music and open Notepad", "en", _registry=None)
+        assert plan is not None
+        assert plan.mode is LocalActionMode.DIRECT
+        assert plan.tool_calls == (
+            LocalToolCall(name="media_control", args={"action": "pause"}),
+            LocalToolCall(name="open_app", args={"app_name": "notepad"}),
+        )
+
+    def test_open_chrome_and_open_notepad_runs_direct(self) -> None:
+        plan = match_local_action("open Chrome and open Notepad", "en", _registry=None)
+        assert plan is not None
+        assert plan.mode is LocalActionMode.DIRECT
+        assert plan.tool_calls == (
+            LocalToolCall(name="open_app", args={"app_name": "chrome"}),
+            LocalToolCall(name="open_app", args={"app_name": "notepad"}),
+        )
+
+    def test_pause_music_and_open_youtube_runs_direct(self) -> None:
+        plan = match_local_action("pause the music and open YouTube", "en", _registry=None)
+        assert plan is not None
+        assert plan.mode is LocalActionMode.DIRECT
+        assert plan.tool_calls == (
+            LocalToolCall(name="media_control", args={"action": "pause"}),
+            LocalToolCall(name="open_app", args={"app_name": "https://www.youtube.com/"}),
+        )
+
+    def test_compound_with_gui_followup_still_routes_to_computer_use(self) -> None:
+        plan = match_local_action("open chrome and scroll down", "en", _registry=None)
+        assert plan is not None
+        assert plan.mode is LocalActionMode.COMPUTER_USE
+
+    def test_compound_with_negation_never_launches_direct(self) -> None:
+        plan = match_local_action("don't pause the music and open Notepad", "en", _registry=None)
+        assert plan is None or plan.mode is not LocalActionMode.DIRECT
+

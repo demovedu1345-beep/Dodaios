@@ -82,7 +82,8 @@ export function WebAiBridgePanel() {
     acceptTask(next); setResponse(""); setArtifactName("");
   });
   const website = task ? WEB_AI_WEBSITES[task.provider] : undefined;
-  const taskBlocked = !!task && ["cancelled", "completed", "paused", "executing"].includes(task.status);
+  const uncertainExecution = task?.execution?.state === "uncertain";
+  const taskBlocked = !!task && (uncertainExecution || ["cancelled", "completed", "paused", "executing"].includes(task.status));
   const openWebsite = () => run(async () => {
     if (!task || !website) return;
     if (!(await openExternalUrl(website))) throw new Error(t("web_ai.browser_failed"));
@@ -165,9 +166,9 @@ export function WebAiBridgePanel() {
       <p className="text-xs text-muted-foreground">{t("web_ai.auth_unknown")}</p>
       <label className="block space-y-1 text-xs text-muted-foreground"><span>{t("web_ai.response")}</span><textarea rows={5} maxLength={MAX_IMPORT_BYTES} value={response} onChange={(event) => { setResponse(event.target.value); setArtifactName(""); }} className={`${INPUT} font-mono text-xs`} /></label>
       {artifactName && <p className="break-all text-xs text-muted-foreground">{artifactName}</p>}
-      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || !response.trim() || taskBlocked} className={BUTTON} onClick={() => void importResponse()}>{t("web_ai.import")}</button><button type="button" disabled={busy} className={BUTTON} onClick={() => importFile.current?.click()}><Upload className="h-3.5 w-3.5" />{t("web_ai.artifact")}</button></div>
+      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || !response.trim() || taskBlocked} className={BUTTON} onClick={() => void importResponse()}>{t("web_ai.import")}</button><button type="button" disabled={busy || taskBlocked} className={BUTTON} onClick={() => importFile.current?.click()}><Upload className="h-3.5 w-3.5" />{t("web_ai.artifact")}</button></div>
       <input ref={importFile} type="file" hidden accept=".txt,.md,.json,.diff,.patch,.py,.js,.jsx,.ts,.tsx,.html,.css" onChange={(event) => { void chooseFile(event.target.files?.[0]); event.target.value = ""; }} aria-label={t("web_ai.artifact")} />
-      <div className="flex flex-wrap gap-2">{(ACTIONS[task.status] ?? []).map((action) => <button type="button" key={action} disabled={busy} className={BUTTON} onClick={() => void run(async () => acceptTask(await webAiApi.state(task.task_id, action)))}>{t(`web_ai.actions.${action}`)}</button>)}</div>
+      <div className="flex flex-wrap gap-2">{(uncertainExecution ? [] : ACTIONS[task.status] ?? []).map((action) => <button type="button" key={action} disabled={busy} className={BUTTON} onClick={() => void run(async () => acceptTask(await webAiApi.state(task.task_id, action)))}>{t(`web_ai.actions.${action}`)}</button>)}</div>
       <button type="button" className={BUTTON} disabled={busy || taskBlocked} onClick={() => void run(async () => acceptTask(await webAiApi.verify(task.task_id)))}>{t("web_ai.verify")}</button>
       <p className="text-xs text-muted-foreground">{t("web_ai.verify_hint")}</p>
       {!!task.verification_results && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(task.verification_results, null, 2)}</pre>}

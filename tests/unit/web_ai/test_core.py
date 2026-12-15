@@ -393,6 +393,51 @@ def test_execution_reserves_once_and_persists_real_link(store, project):
     assert restored["verification_results"] == []
 
 
+@pytest.mark.parametrize("state", ["completed", "failed"])
+def test_link_cannot_resurrect_terminal_execution(store, project, state):
+    created = task(store, project)
+    task_id = created["task_id"]
+    imported = store.import_result(task_id, "Proposal")
+    reserved = store.reserve_execution(task_id, 1, imported["artifacts"][0]["id"], "fixture")
+    execution_id = reserved["execution"]["id"]
+    store.link_execution(task_id, execution_id, "session", "turn")
+    store.update_execution(task_id, execution_id, state)
+    repeated = store.link_execution(task_id, execution_id, "session", "turn")
+    assert repeated["execution"]["state"] == state
+    assert repeated["status"] == state
+    with pytest.raises(BridgeError, match="finished"):
+        store.link_execution(task_id, execution_id, "other", "other")
+    assert store.get_task(task_id)["execution"]["state"] == state
+
+
+def test_unlinked_dispatch_recovers_as_uncertain_without_resending(store, project):
+    created = task(store, project)
+    task_id = created["task_id"]
+    imported = store.import_result(task_id, "Proposal")
+    artifact_id = imported["artifacts"][0]["id"]
+    reserved = store.reserve_execution(task_id, 1, artifact_id, "fixture", "intended-session")
+    execution_id = reserved["execution"]["id"]
+    restarted = type(store)(store.path)
+    recovered = restarted.reconcile_unlinked_execution(task_id)
+    assert recovered["status"] == "failed"
+    assert recovered["execution"]["state"] == "uncertain"
+    assert recovered["execution"]["session_id"] == "intended-session"
+    assert recovered["execution"]["turn_id"] is None
+    assert "Automatic retry is disabled" in recovered["execution"]["detail"]
+    assert restarted.reconcile_unlinked_execution(task_id) == recovered
+    with pytest.raises(BridgeError, match="already assigned"):
+        restarted.reserve_execution(task_id, 1, artifact_id, "fixture", "intended-session")
+    with pytest.raises(BridgeError, match="uncertain"):
+        restarted.transition(task_id, "retry")
+    with pytest.raises(BridgeError, match="another coding session"):
+        restarted.link_execution(task_id, execution_id, "wrong-session", "real-turn")
+    linked = restarted.link_execution(task_id, execution_id, "intended-session", "real-turn")
+    assert linked["status"] == "executing"
+    assert linked["execution"]["state"] == "running"
+    assert "detail" not in linked["execution"]
+    assert restarted.reconcile_unlinked_execution(task_id) == linked
+
+
 def test_execution_rejects_changed_context_and_cancelled_tasks(store, project):
     created = task(store, project)
     imported = store.import_result(created["task_id"], "Proposal")

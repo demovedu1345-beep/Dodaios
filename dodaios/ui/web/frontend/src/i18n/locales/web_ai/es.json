@@ -38,12 +38,36 @@
     "usage_hint": "Los créditos y tokens del sitio son desconocidos salvo que el proveedor los indique. Los límites de importación son locales.",
     "failure": "No se pudo completar la operación. Actualiza la tarea y vuelve a intentarlo.",
     "request_failed": "La solicitud falló ({status}). Comprueba el espacio y las rutas autorizadas y vuelve a intentarlo.",
-    "actions": { "await_result": "Ya envié las instrucciones", "pause": "Pausar", "resume": "Reanudar", "cancel": "Cancelar tarea", "retry": "Reintentar preparación" },
+    "actions": {
+      "await_result": "Ya envié las instrucciones",
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "cancel": "Cancelar tarea",
+      "retry": "Reintentar preparación"
+    },
     "states": {
-      "disconnected": "Desconectado", "browser_ready": "Navegador listo", "authentication_required": "Se requiere autenticación", "manual_handoff_ready": "Entrega manual lista",
-      "awaiting_submission": "Esperando tu envío", "awaiting_result": "Esperando resultado", "result_imported": "Resultado importado", "validation_in_progress": "Validando",
-      "executing": "Ejecutando", "testing": "Probando", "review_required": "Revisión necesaria", "completed": "Completado", "failed": "Falló", "quota_limited": "Cuota alcanzada",
-      "unsupported_integration": "Integración no compatible", "paused": "En pausa", "cancelled": "Cancelado"
-    }
+      "disconnected": "Desconectado",
+      "browser_ready": "Navegador listo",
+      "authentication_required": "Se requiere autenticación",
+      "manual_handoff_ready": "Entrega manual lista",
+      "awaiting_submission": "Esperando tu envío",
+      "awaiting_result": "Esperando resultado",
+      "result_imported": "Resultado importado",
+      "validation_in_progress": "Validando",
+      "executing": "Ejecutando",
+      "testing": "Probando",
+      "review_required": "Revisión necesaria",
+      "completed": "Completado",
+      "failed": "Falló",
+      "quota_limited": "Cuota alcanzada",
+      "unsupported_integration": "Integración no compatible",
+      "paused": "En pausa",
+      "cancelled": "Cancelado"
+    },
+    "execution_title": "Implementación local",
+    "execution_session": "Sesión de programación disponible",
+    "execution_artifact": "Archivo importado revisado",
+    "execution_approve": "Autorizo ejecutar este archivo revisado en la sesión seleccionada. Su proveedor puede consumir créditos.",
+    "execution_start": "Iniciar implementación autorizada"
   }
 }

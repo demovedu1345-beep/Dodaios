@@ -934,6 +934,7 @@ async def test_live_tools_reroutes_youtube_to_open_app_with_chrome_profile_20(
     spawned: list[list[str]] = []
     monkeypatch.setattr(oa, "detect_platform", lambda: "win32")
     monkeypatch.setattr(cp, "detect_platform", lambda: "win32")
+    monkeypatch.setattr(op, "detect_platform", lambda: "win32")
     monkeypatch.setattr(oa.window_state, "raise_after_launch", lambda *_a, **_k: (True, "ok"))
     monkeypatch.setattr(oa.window_state, "find_chrome_profile_picker_window", lambda: None)
     monkeypatch.setattr(

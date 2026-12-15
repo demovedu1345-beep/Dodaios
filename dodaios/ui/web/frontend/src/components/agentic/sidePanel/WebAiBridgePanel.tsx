@@ -4,6 +4,7 @@ import { fill, useLocaleChunk, useT } from "@/i18n";
 import { usePanelWorkspace } from "@/store/ideChat";
 import { openExternalUrl } from "@/lib/openExternal";
 import { BrandedSelect } from "@/components/ui/select";
+import { WebAiExecution } from "./WebAiExecution";
 import { WEB_AI_WEBSITES, webAiApi, type WebAiAction, type WebAiProvider, type WebAiTask } from "@/lib/webAiApi";
 
 const BUTTON = "inline-flex items-center justify-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40";
@@ -81,6 +82,7 @@ export function WebAiBridgePanel() {
     acceptTask(next); setResponse(""); setArtifactName("");
   });
   const website = task ? WEB_AI_WEBSITES[task.provider] : undefined;
+  const taskBlocked = !!task && ["cancelled", "completed", "paused", "executing"].includes(task.status);
   const openWebsite = () => run(async () => {
     if (!task || !website) return;
     if (!(await openExternalUrl(website))) throw new Error(t("web_ai.browser_failed"));
@@ -154,18 +156,19 @@ export function WebAiBridgePanel() {
       onValueChange={(id) => { if (id) void run(async () => { acceptTask(await webAiApi.task(id)); setResponse(""); setArtifactName(""); }); }}
     /></div>
     {task && <article className="space-y-3 border-t border-border pt-4">
+      <WebAiExecution key={`${workspaceId}:${task.task_id}:${task.context_revision}`} task={task} workspaceId={workspaceId} folder={workspace?.path ?? ""} onTask={acceptTask} />
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="break-words font-medium">{task.objective}</h3><span className="rounded-full bg-muted px-2 py-1 text-xs">{statusLabel(task.status)}</span></div>
       <p className="text-xs text-muted-foreground">{fill(t("web_ai.revision"), { revision: task.context_revision })}</p>
       <details open className="rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-medium">{t("web_ai.context_preview")}</summary><textarea readOnly value={task.prompt ?? ""} rows={10} aria-label={t("web_ai.context_preview")} className="mt-2 w-full resize-y bg-transparent font-mono text-xs outline-none" /></details>
-      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || !task.prompt} className={BUTTON} onClick={() => void copyPrompt()}><ClipboardCopy className="h-3.5 w-3.5" />{t("web_ai.copy")}</button><button type="button" disabled={busy || !website || ["cancelled", "completed", "paused"].includes(task.status)} className={BUTTON} onClick={() => void openWebsite()}><ExternalLink className="h-3.5 w-3.5" />{t("web_ai.open")}</button></div>
-      <button type="button" disabled={busy || ["cancelled", "completed", "paused"].includes(task.status)} className={BUTTON} onClick={() => void run(async () => acceptTask(await webAiApi.prepare(task.task_id)))}>{t("web_ai.refresh_context")}</button>
+      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || !task.prompt} className={BUTTON} onClick={() => void copyPrompt()}><ClipboardCopy className="h-3.5 w-3.5" />{t("web_ai.copy")}</button><button type="button" disabled={busy || !website || taskBlocked} className={BUTTON} onClick={() => void openWebsite()}><ExternalLink className="h-3.5 w-3.5" />{t("web_ai.open")}</button></div>
+      <button type="button" disabled={busy || taskBlocked} className={BUTTON} onClick={() => void run(async () => acceptTask(await webAiApi.prepare(task.task_id)))}>{t("web_ai.refresh_context")}</button>
       <p className="text-xs text-muted-foreground">{t("web_ai.auth_unknown")}</p>
       <label className="block space-y-1 text-xs text-muted-foreground"><span>{t("web_ai.response")}</span><textarea rows={5} maxLength={MAX_IMPORT_BYTES} value={response} onChange={(event) => { setResponse(event.target.value); setArtifactName(""); }} className={`${INPUT} font-mono text-xs`} /></label>
       {artifactName && <p className="break-all text-xs text-muted-foreground">{artifactName}</p>}
-      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || !response.trim() || ["cancelled", "completed", "paused"].includes(task.status)} className={BUTTON} onClick={() => void importResponse()}>{t("web_ai.import")}</button><button type="button" disabled={busy} className={BUTTON} onClick={() => importFile.current?.click()}><Upload className="h-3.5 w-3.5" />{t("web_ai.artifact")}</button></div>
+      <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || !response.trim() || taskBlocked} className={BUTTON} onClick={() => void importResponse()}>{t("web_ai.import")}</button><button type="button" disabled={busy} className={BUTTON} onClick={() => importFile.current?.click()}><Upload className="h-3.5 w-3.5" />{t("web_ai.artifact")}</button></div>
       <input ref={importFile} type="file" hidden accept=".txt,.md,.json,.diff,.patch,.py,.js,.jsx,.ts,.tsx,.html,.css" onChange={(event) => { void chooseFile(event.target.files?.[0]); event.target.value = ""; }} aria-label={t("web_ai.artifact")} />
       <div className="flex flex-wrap gap-2">{(ACTIONS[task.status] ?? []).map((action) => <button type="button" key={action} disabled={busy} className={BUTTON} onClick={() => void run(async () => acceptTask(await webAiApi.state(task.task_id, action)))}>{t(`web_ai.actions.${action}`)}</button>)}</div>
-      <button type="button" className={BUTTON} disabled={busy || ["cancelled", "completed"].includes(task.status)} onClick={() => void run(async () => acceptTask(await webAiApi.verify(task.task_id)))}>{t("web_ai.verify")}</button>
+      <button type="button" className={BUTTON} disabled={busy || taskBlocked} onClick={() => void run(async () => acceptTask(await webAiApi.verify(task.task_id)))}>{t("web_ai.verify")}</button>
       <p className="text-xs text-muted-foreground">{t("web_ai.verify_hint")}</p>
       {!!task.verification_results && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(task.verification_results, null, 2)}</pre>}
       <details className="rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-medium">{t("web_ai.review")}</summary><p className="my-2 text-xs text-muted-foreground">{t("web_ai.review_hint")}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(task.artifacts ?? [], null, 2)}</pre></details>

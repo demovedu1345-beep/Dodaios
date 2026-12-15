@@ -124,7 +124,8 @@ def test_file_swapped_between_check_and_open_is_rejected(store, project, tmp_pat
 
 
 @pytest.mark.parametrize(
-    "text", ["\x00", "\ud800", "x" * (512 * 1024 + 1)],
+    "text",
+    ["\x00", "\ud800", "x" * (512 * 1024 + 1)],
     ids=["null-byte", "invalid-unicode", "oversized"],
 )
 def test_invalid_import_text_is_refused(store, project, text):
@@ -372,3 +373,63 @@ def test_project_parent_scope_and_list_filter(store, project, tmp_path):
         store.create_task(other, "gemini_web", "Review", parent_task_id=parent["task_id"])
     assert store.list_tasks(other) == []
     assert len(store.list_tasks(project)) == 1
+
+
+def test_execution_reserves_once_and_persists_real_link(store, project):
+    created = task(store, project)
+    imported = store.import_result(created["task_id"], "Proposal")
+    task_id = created["task_id"]
+    artifact_id = imported["artifacts"][0]["id"]
+    reserved = store.reserve_execution(task_id, 1, artifact_id, "fixture-runner")
+    execution_id = reserved["execution"]["id"]
+    with pytest.raises(BridgeError, match="already assigned"):
+        store.reserve_execution(task_id, 1, artifact_id, "fixture-runner")
+    store.link_execution(task_id, execution_id, "real-session", "real-turn")
+    restored = BridgeStore(store.path).get_task(task_id)
+    assert restored["execution"]["turn_id"] == "real-turn"
+    assert restored["execution"]["state"] == "running"
+    assert store.update_execution(task_id, execution_id, "running")["status"] == "executing"
+    assert store.update_execution(task_id, execution_id, "completed")["status"] == "completed"
+    assert restored["verification_results"] == []
+
+
+def test_execution_rejects_changed_context_and_cancelled_tasks(store, project):
+    created = task(store, project)
+    imported = store.import_result(created["task_id"], "Proposal")
+    task_id = created["task_id"]
+    artifact_id = imported["artifacts"][0]["id"]
+    (project / "app.py").write_text("changed", encoding="utf-8")
+    with pytest.raises(BridgeError, match="context changed"):
+        store.reserve_execution(task_id, 1, artifact_id, "fixture-runner")
+
+
+def test_active_execution_blocks_generic_mutation_and_requires_scoped_cancel(store, project):
+    created = task(store, project)
+    task_id = created["task_id"]
+    imported = store.import_result(task_id, "Proposal")
+    reserved = store.reserve_execution(task_id, 1, imported["artifacts"][0]["id"], "fixture")
+    execution_id = reserved["execution"]["id"]
+    for state in ("reserved", "running"):
+        if state == "running":
+            store.update_execution(task_id, execution_id, state)
+        for mutation in (
+            lambda: store.prepare(task_id),
+            lambda: store.import_result(task_id, "Another proposal"),
+            lambda: store.verify(task_id),
+            *(
+                lambda action=action: store.transition(task_id, action)
+                for action in ("pause", "cancel", "resume", "retry", "handoff")
+            ),
+        ):
+            with pytest.raises(BridgeError, match="Execution is active"):
+                mutation()
+    cancelled = store.update_execution(task_id, execution_id, "cancelled")
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["execution"]["state"] == "cancelled"
+    assert store.get_task(task_id)["status"] == "cancelled"
+    with pytest.raises(BridgeError, match="cancelled"):
+        store.link_execution(task_id, execution_id, "session", "turn")
+    with pytest.raises(BridgeError, match="closed"):
+        store.transition(task_id, "cancel")
+    with pytest.raises(BridgeError, match="closed"):
+        store.reserve_execution(task_id, 1, imported["artifacts"][0]["id"], "fixture-runner")

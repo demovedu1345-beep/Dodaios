@@ -12,6 +12,7 @@ import { openExternalUrl } from "@/lib/openExternal";
 const fixture = vi.hoisted(() => ({ workspace: { id: "workspace-a", name: "Example", path: "/project" } as { id: string; name: string; path: string } | null }));
 vi.mock("@/store/ideChat", () => ({ usePanelWorkspace: () => fixture.workspace }));
 vi.mock("@/lib/openExternal", () => ({ openExternalUrl: vi.fn().mockResolvedValue(true) }));
+vi.mock("@/lib/agentChatApi", () => ({ fetchAgentChatSessions: vi.fn().mockResolvedValue([]) }));
 vi.mock("@/lib/webAiApi", async (original) => ({
   ...await original<typeof import("@/lib/webAiApi")>(),
   webAiApi: { providers: vi.fn(), tasks: vi.fn(), task: vi.fn(), create: vi.fn(), prepare: vi.fn(), review: vi.fn(), import: vi.fn(), state: vi.fn(), verify: vi.fn() },

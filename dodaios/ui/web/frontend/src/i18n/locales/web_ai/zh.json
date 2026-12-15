@@ -38,12 +38,36 @@
     "usage_hint": "除非提供商报告，否则网站积分和词元数量未知。导入限制仅适用于本地工作流。",
     "failure": "无法完成操作。请刷新任务后重试。",
     "request_failed": "请求失败（{status}）。请检查所选工作区及已批准的路径后重试。",
-    "actions": { "await_result": "我已提交提示词", "pause": "暂停", "resume": "恢复", "cancel": "取消任务", "retry": "重新准备" },
+    "actions": {
+      "await_result": "我已提交提示词",
+      "pause": "暂停",
+      "resume": "恢复",
+      "cancel": "取消任务",
+      "retry": "重新准备"
+    },
     "states": {
-      "disconnected": "未连接", "browser_ready": "浏览器就绪", "authentication_required": "需要认证", "manual_handoff_ready": "手动交接就绪",
-      "awaiting_submission": "等待你提交", "awaiting_result": "等待结果", "result_imported": "结果已导入", "validation_in_progress": "正在验证",
-      "executing": "正在执行", "testing": "正在测试", "review_required": "需要审查", "completed": "已完成", "failed": "失败", "quota_limited": "额度受限",
-      "unsupported_integration": "不支持的集成", "paused": "已暂停", "cancelled": "已取消"
-    }
+      "disconnected": "未连接",
+      "browser_ready": "浏览器就绪",
+      "authentication_required": "需要认证",
+      "manual_handoff_ready": "手动交接就绪",
+      "awaiting_submission": "等待你提交",
+      "awaiting_result": "等待结果",
+      "result_imported": "结果已导入",
+      "validation_in_progress": "正在验证",
+      "executing": "正在执行",
+      "testing": "正在测试",
+      "review_required": "需要审查",
+      "completed": "已完成",
+      "failed": "失败",
+      "quota_limited": "额度受限",
+      "unsupported_integration": "不支持的集成",
+      "paused": "已暂停",
+      "cancelled": "已取消"
+    },
+    "execution_title": "本地实施",
+    "execution_session": "现有空闲编程会话",
+    "execution_artifact": "已审查的导入内容",
+    "execution_approve": "我批准在所选会话中实施此已审查内容。该会话配置的提供商可能消耗积分。",
+    "execution_start": "开始已批准的实施"
   }
 }

@@ -38,12 +38,36 @@
     "usage_hint": "Website-Guthaben und Tokenzahlen sind unbekannt, sofern der Anbieter sie nicht meldet. Importgrenzen gelten nur für diesen lokalen Ablauf.",
     "failure": "Der Vorgang konnte nicht abgeschlossen werden. Aktualisiere die Aufgabe und versuche es erneut.",
     "request_failed": "Anfrage fehlgeschlagen ({status}). Prüfe den Arbeitsbereich und die freigegebenen Pfade und versuche es erneut.",
-    "actions": { "await_result": "Ich habe den Prompt gesendet", "pause": "Pausieren", "resume": "Fortsetzen", "cancel": "Aufgabe abbrechen", "retry": "Vorbereitung wiederholen" },
+    "actions": {
+      "await_result": "Ich habe den Prompt gesendet",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "cancel": "Aufgabe abbrechen",
+      "retry": "Vorbereitung wiederholen"
+    },
     "states": {
-      "disconnected": "Nicht verbunden", "browser_ready": "Browser bereit", "authentication_required": "Anmeldung erforderlich", "manual_handoff_ready": "Manuelle Übergabe bereit",
-      "awaiting_submission": "Wartet auf dein Senden", "awaiting_result": "Wartet auf Ergebnis", "result_imported": "Ergebnis importiert", "validation_in_progress": "Wird geprüft",
-      "executing": "Wird ausgeführt", "testing": "Wird getestet", "review_required": "Prüfung erforderlich", "completed": "Abgeschlossen", "failed": "Fehlgeschlagen", "quota_limited": "Kontingent erreicht",
-      "unsupported_integration": "Nicht unterstützte Integration", "paused": "Pausiert", "cancelled": "Abgebrochen"
-    }
+      "disconnected": "Nicht verbunden",
+      "browser_ready": "Browser bereit",
+      "authentication_required": "Anmeldung erforderlich",
+      "manual_handoff_ready": "Manuelle Übergabe bereit",
+      "awaiting_submission": "Wartet auf dein Senden",
+      "awaiting_result": "Wartet auf Ergebnis",
+      "result_imported": "Ergebnis importiert",
+      "validation_in_progress": "Wird geprüft",
+      "executing": "Wird ausgeführt",
+      "testing": "Wird getestet",
+      "review_required": "Prüfung erforderlich",
+      "completed": "Abgeschlossen",
+      "failed": "Fehlgeschlagen",
+      "quota_limited": "Kontingent erreicht",
+      "unsupported_integration": "Nicht unterstützte Integration",
+      "paused": "Pausiert",
+      "cancelled": "Abgebrochen"
+    },
+    "execution_title": "Lokale Umsetzung",
+    "execution_session": "Vorhandene freie Coding-Sitzung",
+    "execution_artifact": "Geprüftes importiertes Artefakt",
+    "execution_approve": "Ich erlaube die Umsetzung dieses geprüften Artefakts in der gewählten Sitzung. Ihr Anbieter kann Guthaben verbrauchen.",
+    "execution_start": "Freigegebene Umsetzung starten"
   }
 }

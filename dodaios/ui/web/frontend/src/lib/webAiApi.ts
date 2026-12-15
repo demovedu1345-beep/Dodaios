@@ -22,6 +22,7 @@ export interface WebAiTask {
   usage?: unknown;
   verification_results?: unknown;
   error?: string | null;
+  execution?: Record<string, unknown>;
 }
 
 export type WebAiAction = "handoff" | "await_result" | "pause" | "resume" | "cancel" | "retry";
@@ -40,6 +41,9 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const webAiApi = {
+  execute: (id: string, body: {workspace_id: string; session_id: string; artifact_id: string; context_revision: number; approved: true}) => request<WebAiTask>(`/tasks/${encodeURIComponent(id)}/execute`, body),
+  execution: (id: string, workspaceId: string) => request<WebAiTask>(`/tasks/${encodeURIComponent(id)}/execution?workspace_id=${encodeURIComponent(workspaceId)}`),
+  cancelExecution: (id: string, workspaceId: string) => request<WebAiTask>(`/tasks/${encodeURIComponent(id)}/execution/cancel`, { workspace_id: workspaceId }),
   providers: () => request<{ providers: WebAiProvider[] }>("/providers"),
   tasks: (workspaceId: string) => request<{ tasks: WebAiTask[] }>(`/tasks?workspace_id=${encodeURIComponent(workspaceId)}`),
   create: (body: { workspace_id: string; provider: string; objective: string; expected_output: string; approved_files: string[] }) => request<WebAiTask>("/tasks", body),

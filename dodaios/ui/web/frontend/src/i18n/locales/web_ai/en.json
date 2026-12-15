@@ -38,12 +38,36 @@
     "usage_hint": "Website credit and token counts are unknown unless reported by the provider. Import limits are local workflow limits.",
     "failure": "The operation could not be completed. Refresh the task and try again.",
     "request_failed": "Request failed ({status}). Check the selected workspace and approved paths, then retry.",
-    "actions": { "await_result": "I submitted the prompt", "pause": "Pause", "resume": "Resume", "cancel": "Cancel task", "retry": "Retry preparation" },
+    "actions": {
+      "await_result": "I submitted the prompt",
+      "pause": "Pause",
+      "resume": "Resume",
+      "cancel": "Cancel task",
+      "retry": "Retry preparation"
+    },
     "states": {
-      "disconnected": "Disconnected", "browser_ready": "Browser ready", "authentication_required": "Authentication required", "manual_handoff_ready": "Manual handoff ready",
-      "awaiting_submission": "Awaiting your submission", "awaiting_result": "Awaiting result", "result_imported": "Result imported", "validation_in_progress": "Validating",
-      "executing": "Executing", "testing": "Testing", "review_required": "Review required", "completed": "Completed", "failed": "Failed", "quota_limited": "Quota limited",
-      "unsupported_integration": "Unsupported integration", "paused": "Paused", "cancelled": "Cancelled"
-    }
+      "disconnected": "Disconnected",
+      "browser_ready": "Browser ready",
+      "authentication_required": "Authentication required",
+      "manual_handoff_ready": "Manual handoff ready",
+      "awaiting_submission": "Awaiting your submission",
+      "awaiting_result": "Awaiting result",
+      "result_imported": "Result imported",
+      "validation_in_progress": "Validating",
+      "executing": "Executing",
+      "testing": "Testing",
+      "review_required": "Review required",
+      "completed": "Completed",
+      "failed": "Failed",
+      "quota_limited": "Quota limited",
+      "unsupported_integration": "Unsupported integration",
+      "paused": "Paused",
+      "cancelled": "Cancelled"
+    },
+    "execution_title": "Local implementation",
+    "execution_session": "Existing idle coding session",
+    "execution_artifact": "Reviewed imported artifact",
+    "execution_approve": "I approve running this reviewed artifact in the selected session. Its configured provider may use credits.",
+    "execution_start": "Start approved implementation"
   }
 }

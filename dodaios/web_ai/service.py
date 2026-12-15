@@ -149,9 +149,7 @@ def _approved_relative_path(raw: str) -> PurePosixPath:
     ):
         raise BridgeError("Sensitive, hidden or parent paths cannot be shared.")
     if relative.suffix.lower() not in _TEXT_SUFFIXES:
-        raise BridgeError(
-            "Only explicitly selected UTF-8 source or document files can be shared."
-        )
+        raise BridgeError("Only explicitly selected UTF-8 source or document files can be shared.")
     return relative
 
 
@@ -390,6 +388,7 @@ class BridgeStore:
     def prepare(self, task_id: str) -> dict[str, Any]:
         with self._connection() as connection:
             task = self._load(connection, task_id)
+            self._require_idle_execution(task)
             if task["status"] in {"cancelled", "completed"}:
                 raise BridgeError("This task is closed. Create a new task to share more context.")
             if task["status"] == "paused":
@@ -427,6 +426,7 @@ class BridgeStore:
         digest = _hash(text)
         with self._connection() as connection:
             task = self._load(connection, task_id)
+            self._require_idle_execution(task)
             for artifact in task["artifacts"]:
                 if artifact["sha256"] == digest and artifact["kind"] == kind:
                     return {**task, "duplicate_import": True}
@@ -469,6 +469,7 @@ class BridgeStore:
     def transition(self, task_id: str, action: str) -> dict[str, Any]:
         with self._connection() as connection:
             task = self._load(connection, task_id)
+            self._require_idle_execution(task)
             current = task["status"]
             if current in {"cancelled", "completed"}:
                 raise BridgeError("Task is closed. Create a new task.")
@@ -504,9 +505,7 @@ class BridgeStore:
             return task
 
     @staticmethod
-    def _check_handoff_reservation(
-        connection: sqlite3.Connection, task: dict[str, Any]
-    ) -> None:
+    def _check_handoff_reservation(connection: sqlite3.Connection, task: dict[str, Any]) -> None:
         """Check and reserve under the transition's database write transaction.
 
         Advisory routing alone cannot protect concurrent callers. Until browser
@@ -543,9 +542,95 @@ class BridgeStore:
         )
         if not decision["ok"]:
             reasons = "; ".join(row["reason"] for row in decision.get("blockers", []))
-            raise BridgeError(
-                f"{reasons or decision['reason']} {decision['recovery_action']}"
+            raise BridgeError(f"{reasons or decision['reason']} {decision['recovery_action']}")
+
+    @staticmethod
+    def _require_idle_execution(task: dict[str, Any]) -> None:
+        if (task.get("execution") or {}).get("state") in {"reserved", "running"}:
+            raise BridgeError("Execution is active. Use its execution cancellation control first.")
+
+    def reserve_execution(
+        self,
+        task_id: str,
+        context_revision: int,
+        artifact_id: str,
+        runner: str,
+    ) -> dict[str, Any]:
+        """Reserve once before contacting the shared runner; caller enforces approvals."""
+        with self._connection() as connection:
+            task = self._load(connection, task_id)
+            if task.get("execution") or task["status"] != "review_required":
+                raise BridgeError("Task is closed, unavailable or already assigned to execution.")
+            if context_revision != task["context_revision"]:
+                raise BridgeError("Refresh the context before execution.")
+            artifact = next((a for a in task["artifacts"] if a["id"] == artifact_id), None)
+            if artifact is None or artifact["context_revision"] != context_revision:
+                raise BridgeError("Select a current imported proposal.")
+            files = _approved_snapshot(
+                Path(task["project_root"]),
+                [row["path"] for row in task["approved_files"]],
             )
+            if _hash(json.dumps(files, sort_keys=True)) != task["context_hash"]:
+                raise BridgeError("Source context changed; prepare and review again.")
+            task["execution"] = {
+                "id": uuid.uuid4().hex,
+                "runner": runner,
+                "artifact_id": artifact_id,
+                "context_revision": context_revision,
+                "state": "reserved",
+                "session_id": None,
+                "turn_id": None,
+            }
+            task["status"] = "executing"
+            self._save(connection, task, "execution_reserved")
+            return task
+
+    def link_execution(
+        self,
+        task_id: str,
+        execution_id: str,
+        session_id: str,
+        turn_id: str,
+    ) -> dict[str, Any]:
+        with self._connection() as connection:
+            task = self._load(connection, task_id)
+            if task["status"] == "cancelled":
+                raise BridgeError("Task was cancelled.")
+            execution = task.get("execution")
+            if not execution or execution["id"] != execution_id:
+                raise BridgeError("Execution reservation does not match.")
+            if execution["session_id"] and (
+                execution["session_id"] != session_id or execution["turn_id"] != turn_id
+            ):
+                raise BridgeError("Execution is already linked to another turn.")
+            execution.update(session_id=session_id, turn_id=turn_id, state="running")
+            self._save(connection, task, "execution_linked")
+            return task
+
+    def update_execution(
+        self,
+        task_id: str,
+        execution_id: str,
+        state: str,
+        detail: str = "",
+    ) -> dict[str, Any]:
+        if state not in {"running", "completed", "failed", "cancelled"}:
+            raise BridgeError("Unsupported execution state.")
+        with self._connection() as connection:
+            task = self._load(connection, task_id)
+            execution = task.get("execution")
+            if not execution or execution["id"] != execution_id:
+                raise BridgeError("Execution reservation does not match.")
+            if task["status"] == "cancelled" and state != "cancelled":
+                raise BridgeError("Task was cancelled.")
+            if execution["state"] in {"completed", "failed", "cancelled"}:
+                if execution["state"] == state:
+                    return task
+                raise BridgeError("Execution has already finished.")
+            execution.update(state=state, detail=_text(detail, 10_000))
+            task["status"] = "executing" if state == "running" else state
+            self._save(connection, task, "execution_" + state)
+            return task
 
     def audit(self, task_id: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
@@ -562,6 +647,7 @@ class BridgeStore:
         """Check snapshot integrity only, never assert that generated code passed tests."""
         with self._connection() as connection:
             task = self._load(connection, task_id)
+            self._require_idle_execution(task)
             if task["status"] in {"cancelled", "paused", "completed"}:
                 raise BridgeError("Resume this task or create a new task before verification.")
             try:
@@ -655,9 +741,7 @@ class BridgeStore:
             return self._external(checked)
         return self._mcp_read(task, name, args)
 
-    def _mcp_read(
-        self, task: dict[str, Any], name: str, args: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _mcp_read(self, task: dict[str, Any], name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Read only the persisted task snapshot, without filesystem access."""
         if name == "dodaios_list_tasks":
             return {"tasks": [self._external(task)]}

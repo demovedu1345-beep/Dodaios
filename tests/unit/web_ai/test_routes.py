@@ -66,6 +66,65 @@ def create(fixture):
     return response.json()
 
 
+def test_approved_proposal_links_a_runner_turn_and_persists_its_result(fixture, monkeypatch):
+    """Exercise real HTTP/storage; the runner is a non-billing local fake."""
+    from unittest.mock import AsyncMock
+
+    from dodaios.agent_chat import service
+    from dodaios.agent_chat.runner_cli import plans
+    from dodaios.ui.web import agent_chat_routes
+
+    terminal = []
+    svc = SimpleNamespace(
+        store=SimpleNamespace(
+            get_session=lambda _: SimpleNamespace(cwd=str(fixture.project)),
+            turn_terminal=lambda *_: terminal[0] if terminal else None,
+        ),
+        is_running=lambda _: False,
+        send=AsyncMock(return_value="fixture-turn"),
+    )
+    monkeypatch.setattr(agent_chat_routes, "_async_service", AsyncMock(return_value=svc))
+    monkeypatch.setattr(service, "session_runner", lambda _: "fixture-runner")
+    monkeypatch.setattr(plans, "supports_cli_runner", lambda value: value == "fixture-runner")
+    with fixture.client:
+        created = create(fixture)
+        task_id = created["task_id"]
+        imported = fixture.client.post(
+            f"/api/web-ai/tasks/{task_id}/import", headers=fixture.headers,
+            json={"text": "Synthetic reviewed proposal", "context_revision": 1},
+        )
+        assert imported.status_code == 200, imported.text
+        body = {
+            "workspace_id": "fixture", "session_id": "fixture-session",
+            "artifact_id": imported.json()["artifacts"][0]["id"],
+            "context_revision": 1, "approved": False,
+        }
+        refused = fixture.client.post(
+            f"/api/web-ai/tasks/{task_id}/execute", headers=fixture.headers, json=body,
+        )
+        assert refused.status_code == 422
+        svc.send.assert_not_awaited()
+        body["approved"] = True
+        started = fixture.client.post(
+            f"/api/web-ai/tasks/{task_id}/execute", headers=fixture.headers, json=body,
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["execution"]["state"] == "running"
+        svc.send.assert_awaited_once()
+        assert "Synthetic reviewed proposal" in svc.send.await_args.args[1]
+        terminal.append({"payload": {"status": "done"}})
+        result = fixture.client.get(
+            f"/api/web-ai/tasks/{task_id}/execution?workspace_id=fixture",
+            headers=fixture.headers,
+        )
+        assert result.status_code == 200, result.text
+        receipt = BridgeStore(fixture.store.path).get_task(task_id)
+        assert receipt["execution"]["state"] == "completed"
+        assert receipt["execution"]["turn_id"] == "fixture-turn"
+        assert "test success is not implied" in receipt["execution"]["detail"]
+        assert (fixture.project / "main.py").read_text() == "print('fixture')\n"
+
+
 def test_http_handoff_import_and_restart_are_real_persistence(fixture) -> None:
     with fixture.client:
         task = create(fixture)

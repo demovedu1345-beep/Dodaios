@@ -51,6 +51,141 @@ class BoundedRoute(APIRoute):
 router = APIRouter(prefix="/api/web-ai", tags=["web-ai"], route_class=BoundedRoute)
 
 
+class ExecuteTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(min_length=1, max_length=128)
+    artifact_id: str = Field(min_length=1, max_length=128)
+    context_revision: int = Field(ge=1)
+    approved: Literal[True]
+
+
+_EXECUTION_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _execution_scope(task: dict[str, Any], root: Path) -> None:
+    if Path(task["project_root"]).resolve() != root.resolve():
+        raise HTTPException(403, "Select the task's original Workspace.")
+
+
+@router.post("/tasks/{task_id}/execute", openapi_extra={"x-jarvis-dangerous": True})
+async def execute_task(task_id: str, body: ExecuteTask, request: Request) -> dict[str, Any]:
+    async with _EXECUTION_LOCKS.setdefault(task_id, asyncio.Lock()):
+        return await _execute_task(task_id, body, request)
+
+
+async def _execute_task(task_id: str, body: ExecuteTask, request: Request) -> dict[str, Any]:
+    from dodaios.agent_chat.runner_cli.plans import supports_cli_runner
+    from dodaios.agent_chat.service import session_runner
+    from dodaios.ui.web import agent_chat_routes
+    from dodaios.web_ai.execution import implementation_prompt
+
+    root = _root(body.workspace_id)
+    task = await asyncio.to_thread(_call, "get_task", task_id)
+    _execution_scope(task, root)
+    svc = await agent_chat_routes._async_service(request)
+    session = await asyncio.to_thread(svc.store.get_session, body.session_id)
+    session_root = await asyncio.to_thread(Path(session.cwd).resolve) if session else None
+    if (
+        session is None
+        or getattr(session, "computer_id", None)
+        or session_root != await asyncio.to_thread(root.resolve)
+    ):
+        raise HTTPException(422, "Choose a coding session in the task's Workspace.")
+    runner = session_runner(session)
+    if not supports_cli_runner(runner):
+        raise HTTPException(
+            422, "Choose a supported local coding runner; API fallback is disabled."
+        )
+    if svc.is_running(body.session_id):
+        raise HTTPException(409, "Wait for the selected session to finish before executing.")
+    from dodaios.web_ai.service import BridgeError
+
+    try:
+        prompt = implementation_prompt(task, body.artifact_id)
+    except BridgeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    reserved = await asyncio.to_thread(
+        _call, "reserve_execution", task_id, body.context_revision, body.artifact_id, runner
+    )
+    execution_id = reserved["execution"]["id"]
+    try:
+        turn_id = await svc.send(body.session_id, prompt)
+    except Exception:  # broad-except: runner boundary; persist uncertain delivery and re-raise.
+        await asyncio.to_thread(
+            _call,
+            "update_execution",
+            task_id,
+            execution_id,
+            "failed",
+            "Delivery failed or is uncertain. Inspect the coding session before retrying.",
+        )
+        raise
+    return await asyncio.to_thread(
+        _call, "link_execution", task_id, execution_id, body.session_id, turn_id
+    )
+
+
+class CancelExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace_id: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/tasks/{task_id}/execution/cancel", openapi_extra={"x-jarvis-dangerous": True})
+async def cancel_execution(task_id: str, body: CancelExecution, request: Request) -> dict[str, Any]:
+    from dodaios.ui.web import agent_chat_routes
+
+    async with _EXECUTION_LOCKS.setdefault(task_id, asyncio.Lock()):
+        task = await asyncio.to_thread(_call, "get_task", task_id)
+        _execution_scope(task, _root(body.workspace_id))
+        execution = task.get("execution") or {}
+        if not execution.get("session_id") or not execution.get("turn_id"):
+            raise HTTPException(409, "No linked execution can be interrupted; inspect its session.")
+        svc = await agent_chat_routes._async_service(request)
+        cancelled = await svc.cancel(
+            execution["session_id"], expected_turn_id=execution["turn_id"]
+        )
+        if not cancelled:
+            raise HTTPException(409, "The linked turn changed or finished; refresh its result.")
+        return await asyncio.to_thread(
+            _call,
+            "update_execution",
+            task_id,
+            execution["id"],
+            "cancelled",
+            "Cancellation sent to the linked agent turn.",
+        )
+
+
+@router.get("/tasks/{task_id}/execution", openapi_extra={"x-jarvis-readonly": True})
+async def execution_result(task_id: str, workspace_id: str, request: Request) -> dict[str, Any]:
+    from dodaios.ui.web import agent_chat_routes
+
+    task = await asyncio.to_thread(_call, "get_task", task_id)
+    _execution_scope(task, _root(workspace_id))
+    execution = task.get("execution") or {}
+    if not execution.get("session_id") or not execution.get("turn_id"):
+        return task
+    svc = await agent_chat_routes._async_service(request)
+    terminal = await asyncio.to_thread(
+        svc.store.turn_terminal, execution["session_id"], execution["turn_id"]
+    )
+    if terminal is not None and execution.get("state") not in {"completed", "failed", "cancelled"}:
+        status = terminal.get("payload", {}).get("status")
+        state = (
+            "completed" if status == "done" else "cancelled" if status == "cancelled" else "failed"
+        )
+        return await asyncio.to_thread(
+            _call,
+            "update_execution",
+            task_id,
+            execution["id"],
+            state,
+            "Observed linked agent turn completion; test success is not implied.",
+        )
+    return task
+
+
 def bridge_store() -> BridgeStore:
     """Opening storage is deferred until a person uses this feature."""
     from dodaios.core.config import DATA_DIR

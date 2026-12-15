@@ -546,6 +546,8 @@ class BridgeStore:
 
     @staticmethod
     def _require_idle_execution(task: dict[str, Any]) -> None:
+        if (task.get("execution") or {}).get("state") == "uncertain":
+            raise BridgeError("Execution delivery is uncertain. Inspect its coding session first.")
         if (task.get("execution") or {}).get("state") in {"reserved", "running"}:
             raise BridgeError("Execution is active. Use its execution cancellation control first.")
 
@@ -555,6 +557,7 @@ class BridgeStore:
         context_revision: int,
         artifact_id: str,
         runner: str,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         """Reserve once before contacting the shared runner; caller enforces approvals."""
         with self._connection() as connection:
@@ -578,11 +581,27 @@ class BridgeStore:
                 "artifact_id": artifact_id,
                 "context_revision": context_revision,
                 "state": "reserved",
-                "session_id": None,
+                "session_id": session_id,
                 "turn_id": None,
             }
             task["status"] = "executing"
             self._save(connection, task, "execution_reserved")
+            return task
+
+    def reconcile_unlinked_execution(self, task_id: str) -> dict[str, Any]:
+        """Surface an interrupted dispatch without guessing a turn or sending twice."""
+        with self._connection() as connection:
+            task = self._load(connection, task_id)
+            execution = task.get("execution") or {}
+            if execution.get("state") == "reserved" and not execution.get("turn_id"):
+                execution["state"] = "uncertain"
+                execution["detail"] = (
+                    "Delivery was interrupted before a turn receipt was saved. "
+                    "Inspect the selected coding session before creating another task. "
+                    "Automatic retry is disabled to prevent duplicate execution."
+                )
+                task["status"] = "failed"
+                self._save(connection, task, "execution_delivery_uncertain")
             return task
 
     def link_execution(
@@ -599,11 +618,19 @@ class BridgeStore:
             execution = task.get("execution")
             if not execution or execution["id"] != execution_id:
                 raise BridgeError("Execution reservation does not match.")
-            if execution["session_id"] and (
+            if execution["state"] in {"completed", "failed", "cancelled"}:
+                if execution["session_id"] == session_id and execution["turn_id"] == turn_id:
+                    return task
+                raise BridgeError("Execution has already finished.")
+            if execution["session_id"] and execution["session_id"] != session_id:
+                raise BridgeError("Execution belongs to another coding session.")
+            if execution["turn_id"] and (
                 execution["session_id"] != session_id or execution["turn_id"] != turn_id
             ):
                 raise BridgeError("Execution is already linked to another turn.")
             execution.update(session_id=session_id, turn_id=turn_id, state="running")
+            execution.pop("detail", None)
+            task["status"] = "executing"
             self._save(connection, task, "execution_linked")
             return task
 
@@ -614,7 +641,7 @@ class BridgeStore:
         state: str,
         detail: str = "",
     ) -> dict[str, Any]:
-        if state not in {"running", "completed", "failed", "cancelled"}:
+        if state not in {"running", "completed", "failed", "cancelled", "uncertain"}:
             raise BridgeError("Unsupported execution state.")
         with self._connection() as connection:
             task = self._load(connection, task_id)
@@ -628,7 +655,9 @@ class BridgeStore:
                     return task
                 raise BridgeError("Execution has already finished.")
             execution.update(state=state, detail=_text(detail, 10_000))
-            task["status"] = "executing" if state == "running" else state
+            task["status"] = (
+                "executing" if state == "running" else "failed" if state == "uncertain" else state
+            )
             self._save(connection, task, "execution_" + state)
             return task
 

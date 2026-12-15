@@ -1,5 +1,6 @@
 """Execution prompt boundaries require explicit task and artifact identity."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -96,7 +97,7 @@ async def test_runner_failure_records_uncertainty_and_propagates(execution_env):
         await routes.execute_task("task-1", body, None)
     assert error.value is failure
     assert calls[-1][0] == "update_execution"
-    assert calls[-1][1][2] == "failed"
+    assert calls[-1][1][2] == "uncertain"
     assert "uncertain" in calls[-1][1][3]
     assert not any(method == "link_execution" for method, _ in calls)
 
@@ -148,3 +149,56 @@ async def test_cancel_without_runner_acknowledgment_does_not_claim_success(execu
         await routes.cancel_execution("task-1", routes.CancelExecution(workspace_id="w"), None)
     assert error.value.status_code == 409
     assert not any(method == "update_execution" for method, _ in calls)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_delivery_records_uncertainty_and_propagates(execution_env):
+    routes, svc, _, _, calls = execution_env
+    svc.send.side_effect = asyncio.CancelledError()
+    body = routes.ExecuteTask(
+        workspace_id="w", session_id="session-1", artifact_id="a", context_revision=2, approved=True
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await routes.execute_task("task-1", body, None)
+    assert calls[-1][0] == "update_execution"
+    assert calls[-1][1][2] == "uncertain"
+    assert "uncertain" in calls[-1][1][3]
+    assert not any(method == "link_execution" for method, _ in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+async def test_cancel_preserves_existing_terminal_receipt(execution_env, state):
+    routes, svc, _, value, calls = execution_env
+    value["execution"]["state"] = state
+    assert (
+        await routes.cancel_execution("task-1", routes.CancelExecution(workspace_id="w"), None)
+        == value
+    )
+    svc.cancel.assert_not_awaited()
+    assert not any(method == "update_execution" for method, _ in calls)
+
+
+@pytest.mark.asyncio
+async def test_result_waits_for_execution_mutation_lock(execution_env):
+    routes, svc, _, _, calls = execution_env
+    lock = routes._EXECUTION_LOCKS.setdefault("task-1", asyncio.Lock())
+    await lock.acquire()
+    pending = asyncio.create_task(routes.execution_result("task-1", "w", None))
+    try:
+        await asyncio.sleep(0)
+        assert not pending.done()
+        assert calls == []
+    finally:
+        lock.release()
+        await pending
+
+
+@pytest.mark.asyncio
+async def test_result_reconciles_orphan_without_calling_runner(execution_env):
+    routes, svc, _, value, calls = execution_env
+    value["execution"].update(state="reserved", turn_id=None)
+    await routes.execution_result("task-1", "w", None)
+    assert calls[-1] == ("reconcile_unlinked_execution", ("task-1",))
+    svc.send.assert_not_awaited()
+    svc.cancel.assert_not_awaited()

@@ -106,18 +106,37 @@ async def _execute_task(task_id: str, body: ExecuteTask, request: Request) -> di
     except BridgeError as exc:
         raise HTTPException(422, str(exc)) from exc
     reserved = await asyncio.to_thread(
-        _call, "reserve_execution", task_id, body.context_revision, body.artifact_id, runner
+        _call,
+        "reserve_execution",
+        task_id,
+        body.context_revision,
+        body.artifact_id,
+        runner,
+        body.session_id,
     )
     execution_id = reserved["execution"]["id"]
     try:
         turn_id = await svc.send(body.session_id, prompt)
+    except asyncio.CancelledError:
+        await asyncio.shield(
+            asyncio.to_thread(
+                _call,
+                "update_execution",
+                task_id,
+                execution_id,
+                "uncertain",
+                "Delivery was interrupted and is uncertain. "
+                "Inspect the coding session before retrying.",
+            )
+        )
+        raise
     except Exception:  # broad-except: runner boundary; persist uncertain delivery and re-raise.
         await asyncio.to_thread(
             _call,
             "update_execution",
             task_id,
             execution_id,
-            "failed",
+            "uncertain",
             "Delivery failed or is uncertain. Inspect the coding session before retrying.",
         )
         raise
@@ -139,12 +158,12 @@ async def cancel_execution(task_id: str, body: CancelExecution, request: Request
         task = await asyncio.to_thread(_call, "get_task", task_id)
         _execution_scope(task, _root(body.workspace_id))
         execution = task.get("execution") or {}
+        if execution.get("state") in {"completed", "failed", "cancelled"}:
+            return task
         if not execution.get("session_id") or not execution.get("turn_id"):
             raise HTTPException(409, "No linked execution can be interrupted; inspect its session.")
         svc = await agent_chat_routes._async_service(request)
-        cancelled = await svc.cancel(
-            execution["session_id"], expected_turn_id=execution["turn_id"]
-        )
+        cancelled = await svc.cancel(execution["session_id"], expected_turn_id=execution["turn_id"])
         if not cancelled:
             raise HTTPException(409, "The linked turn changed or finished; refresh its result.")
         return await asyncio.to_thread(
@@ -159,13 +178,18 @@ async def cancel_execution(task_id: str, body: CancelExecution, request: Request
 
 @router.get("/tasks/{task_id}/execution", openapi_extra={"x-jarvis-readonly": True})
 async def execution_result(task_id: str, workspace_id: str, request: Request) -> dict[str, Any]:
+    async with _EXECUTION_LOCKS.setdefault(task_id, asyncio.Lock()):
+        return await _execution_result(task_id, workspace_id, request)
+
+
+async def _execution_result(task_id: str, workspace_id: str, request: Request) -> dict[str, Any]:
     from dodaios.ui.web import agent_chat_routes
 
     task = await asyncio.to_thread(_call, "get_task", task_id)
     _execution_scope(task, _root(workspace_id))
     execution = task.get("execution") or {}
     if not execution.get("session_id") or not execution.get("turn_id"):
-        return task
+        return await asyncio.to_thread(_call, "reconcile_unlinked_execution", task_id)
     svc = await agent_chat_routes._async_service(request)
     terminal = await asyncio.to_thread(
         svc.store.turn_terminal, execution["session_id"], execution["turn_id"]

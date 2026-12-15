@@ -57,6 +57,23 @@ async function prepare() {
 }
 
 describe("supervised website bridge", () => {
+  it("blocks generic mutation of an uncertain dispatch while preserving its recovery detail", async () => {
+    vi.mocked(webAiApi.create).mockResolvedValueOnce({ ...task, status: "failed", execution: {
+      state: "uncertain", session_id: "selected-session", turn_id: null,
+      detail: "Inspect the selected session before retrying.",
+    } });
+    await prepare();
+    expect(await screen.findByText("Inspect the selected session before retrying.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(en.web_ai.response), { target: { value: "Another proposal" } });
+    for (const label of [en.web_ai.refresh_context, en.web_ai.import, en.web_ai.verify, en.web_ai.open, en.web_ai.artifact]) {
+      expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.queryByRole("button", { name: en.web_ai.actions.retry })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.web_ai.actions.cancel })).toBeNull();
+    expect(webAiApi.state).not.toHaveBeenCalled();
+    expect(webAiApi.import).not.toHaveBeenCalled();
+  });
+
   it("opens a saved task through the themed history picker", async () => {
     vi.mocked(webAiApi.tasks).mockResolvedValueOnce({ tasks: [task] });
     render(<WebAiBridgePanel />);

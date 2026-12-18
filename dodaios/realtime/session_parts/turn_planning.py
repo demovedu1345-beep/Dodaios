@@ -15,6 +15,51 @@ else:
     _HostBase = object
 
 
+def _planner_history_text(content: Any) -> str:
+    """Keep spoken/text history without copying image payloads into routing."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            block["text"] for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        )
+    return ""
+
+
+def _planner_keywords(host: Any, brain_planner: Any) -> tuple[bool, bool]:
+    """Reuse successful callable metadata while keeping all routing inputs live."""
+    # Bound methods are recreated on attribute access. Compare their
+    # owner/function identities, not the temporary method object.
+    # Only signature metadata is cached; all routing inputs stay live.
+    owner = getattr(brain_planner, "__self__", None)
+    function = getattr(brain_planner, "__func__", brain_planner)
+    cached = getattr(host, "_planner_signature_cache", None)
+    if cached is not None and cached[0] is owner and cached[1] is function:
+        accepts_context, accepts_grounding = cached[2:]
+    else:
+        try:
+            parameters = inspect.signature(brain_planner).parameters
+        except (TypeError, ValueError):
+            # Retry introspection next time: a transient failure must
+            # not permanently remove supported planner inputs.
+            accepts_context = accepts_grounding = False
+        else:
+            accepts_kwargs = any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+            accepts_context = "context" in parameters or accepts_kwargs
+            accepts_grounding = (
+                "requires_public_fact_grounding" in parameters or accepts_kwargs
+            )
+            host._planner_signature_cache = (
+                owner, function, accepts_context, accepts_grounding
+            )
+    return accepts_context, accepts_grounding
+
+
 class _TurnPlanningMixin(_HostBase):
     """Turn planning, skill matching and the per-turn directives."""
 
@@ -91,28 +136,18 @@ class _TurnPlanningMixin(_HostBase):
     def _plan_turn(self, text: str) -> TurnPlan:
         """Use the Brain's canonical plan, with a live-catalog local fallback."""
         context = tuple(
-            message.content
+            text_content
             for message in self._delegate_history
-            if str(message.content or "").strip()
+            if (text_content := _planner_history_text(message.content)).strip()
         )
         brain_planner = getattr(self._brain, "plan_turn", None)
         if callable(brain_planner):
             try:
-                try:
-                    parameters = inspect.signature(brain_planner).parameters
-                except (TypeError, ValueError):
-                    parameters = {}
-                accepts_kwargs = any(
-                    parameter.kind is inspect.Parameter.VAR_KEYWORD
-                    for parameter in parameters.values()
-                )
+                accepts_context, accepts_grounding = _planner_keywords(self, brain_planner)
                 planner_kwargs: dict[str, Any] = {}
-                if "context" in parameters or accepts_kwargs:
+                if accepts_context:
                     planner_kwargs["context"] = context
-                if (
-                    "requires_public_fact_grounding" in parameters
-                    or accepts_kwargs
-                ):
+                if accepts_grounding:
                     planner_kwargs["requires_public_fact_grounding"] = (
                         self._active_requires_public_fact_grounding
                     )

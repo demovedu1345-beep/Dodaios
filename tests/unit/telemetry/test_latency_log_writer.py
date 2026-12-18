@@ -22,6 +22,23 @@ from dodaios.core.events import LatencyTurnComplete
 from dodaios.telemetry.latency_log import LatencyLogWriter
 
 
+def test_overlapping_streams_are_not_reported_as_negative_serial_latency() -> None:
+    from dodaios.telemetry.latency_log import _derive_durations
+
+    durations = _derive_durations({
+        "brain_request_sent": 50.0, "brain_first_token": 100.0,
+        "brain_last_token": 300.0, "tts_request_sent": 150.0,
+        "tts_first_chunk": 200.0, "turn_to_first_audio": 120.0,
+        "tts_stream_done": 400.0,
+    })
+
+    assert durations["brain_to_tts_request"] is None
+    assert durations["tts_to_audio_out"] is None
+    assert durations["brain_ttft"] == 50.0
+    assert durations["tts_ttfb"] == 50.0
+    assert durations["tts_tail"] == 280.0
+
+
 def _read_lines(path: Path) -> list[dict]:
     with path.open("r", encoding="utf-8") as fh:
         return [json.loads(line) for line in fh if line.strip()]

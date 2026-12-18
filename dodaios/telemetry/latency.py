@@ -102,10 +102,12 @@ class LatencyTracker:
         return tuple(self._errors)
 
     def mark(self, phase: str, *, detail: str = "") -> None:
-        """Emit a span covering anchor -> now (cumulative turn latency)."""
+        """Record the first milestone and emit its cumulative turn latency once."""
+        if phase in self._stages:
+            return
         now = time.perf_counter_ns()
         offset_ms = (now - self._anchor_ns) / 1_000_000
-        self._stages.setdefault(phase, offset_ms)
+        self._stages[phase] = offset_ms
         if not self._enabled:
             return
         self._emit(phase, self._anchor_ns, now, detail)

@@ -255,7 +255,9 @@ def _derive_durations(stages: dict[str, float]) -> dict[str, float | None]:
             out[label] = end
             continue
         start = stages.get(start_phase)
-        if start is None:
+        # Streaming stages can overlap, and acknowledgment audio can precede
+        # substantive TTS. Their negative difference is not a serial duration.
+        if start is None or end < start:
             out[label] = None
             continue
         out[label] = round(end - start, 3)

@@ -989,9 +989,11 @@ class LiveTools:
             }
         import jsonschema
 
+        from dodaios.live.schema_validation import validate_arguments
+
         args = _numbers_from_text(args, descriptor.input_schema)
         try:
-            jsonschema.validate(args, descriptor.input_schema)
+            validate_arguments(args, descriptor.input_schema)
         except jsonschema.ValidationError as exc:
             # Nothing ran yet, so the model may fix the argument and retry. A
             # bare "execution failed" left it guessing four times in a row.
